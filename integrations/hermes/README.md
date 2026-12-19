@@ -55,6 +55,9 @@ $q = "$env:USERPROFILE\.local\bin\quantdex.bat"
 身份：`SOUL.md` 是独立的 A 股市场调查员（不是 QuantDex 客服/寄生接口）；`market-investigator`
 是市场调查工作流，`quantdex-research` 只负责正确读影子盘数据。默认只读 profile 不启 terminal/file/
 browser/code_execution；web_search/web_fetch 只取公开信息；memory 只写 profile 的研究记忆。
+**D-142 决断力**：SOUL/技能要求给**一个主建议**（持有/卖出/不动/等触发 + 置信度 + 改判条件），
+禁止"二选一都合理/看你心情/可以卖也可以留"；建议粒度匹配仓位（一手/301 元买着玩别套基金式
+减仓纪律；一手只能全留或全卖）；用户补充新约束后立即重算改口。
 
 **qwen4 必配（D-141，已写入 profile config）**：
 ```yaml
