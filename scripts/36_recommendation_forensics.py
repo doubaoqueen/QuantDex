@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 
 from config import STORE_DIR
-from src.strategies.registry import enabled_accounts
+from src.strategies.registry import all_accounts
 
 PANEL_CACHE = STORE_DIR / "research_results" / "rotation_panel_all55.parquet"
 OUT_DIR = STORE_DIR / "research_results"
@@ -97,9 +97,9 @@ def group_medians(fwd: pd.DataFrame, buckets: pd.DataFrame,
 
 
 def collect_trades() -> pd.DataFrame:
-    """四账本全部 filled + cancelled 订单，打标签（账户/类型）。"""
+    """全部账户（含归档）filled + cancelled 订单，打标签（账户/类型）。"""
     rows = []
-    for key, cfg in enabled_accounts().items():
+    for key, cfg in all_accounts().items():
         db = STORE_DIR / "sim" / cfg["ledger"]
         if not db.exists():
             continue

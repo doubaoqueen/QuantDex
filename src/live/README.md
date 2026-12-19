@@ -55,12 +55,14 @@ python scripts/08_daily_pipeline.py --dry-run  # 只计算不落账本
 - 流水线在生成日报后自动发送（未配置或失败只打印提示，不影响记账）；`08 --no-push` 可关闭；
 - 测试：`python scripts/09_test_mail.py`。
 
-## 双账户（2026-10-20 起）
+## 影子账户（D-128/D-129 分阶段收口；当前启用两个）
 
 | 账户 | 账本 | 日报目录 | 资金 | 策略口径 |
 |---|---|---|---|---|
-| **large**（看大盘） | `data/store/sim/ledger.sqlite` | `reports/large/` | 100 万 | Top50 等权，每 20 交易日调仓 |
-| **small**（实盘建仓模拟） | `data/store/sim/ledger_2000.sqlite` | `reports/small/` | **2000 元** | 整手小组合：按分数挑**买得起 1 手**的标的，最多 3 只 |
+| **div**（红利，条件卫星） | `data/store/sim/ledger_div.sqlite` | `reports/div/` | 100 万 | Top50 等权 + 股息率因子，每 20 交易日调仓 |
+| **topk**（TopkDropout，默认主账户） | `data/store/sim/ledger_topk.sqlite` | `reports/topk/` | 100 万 | 同 corrected 因子，换出受 n_drop=5 限制 |
+| **large**（corrected，D-129 停用） | `data/store/sim/ledger.sqlite` | `reports/large/` | 100 万 | Top50 等权，每 20 交易日调仓 |
+| **small**（实盘建仓模拟，D-128 停用） | `data/store/sim/ledger_2000.sqlite` | `reports/small/` | 2000 元 | 整手小组合：按分数挑买得起 1 手的标的，最多 3 只 |
 
 **2000 元账户的特殊处理**：A 股 100 股一手，2000 元做不了 50 只等权（每只 40 元）。
 因此 `_plan_small_orders` 按分数顺序挑「一手成本 ≤ 可用现金」的标的，每只买 1 手，
@@ -74,4 +76,7 @@ python scripts/08_daily_pipeline.py
 # small
 python scripts/08_daily_pipeline.py --capital 2000 --db data/store/sim/ledger_2000.sqlite --label small --max-positions 3
 ```
-每日一键 `10_daily_run.py` 会依次跑两个账户。
+每日一键 `10_daily_run.py` 会依次跑 registry 中启用的账户（D-129 起：
+`div` + `topk`）；`large`/`small` 已停用归档。`topk` 默认主账户，12-28 首次真实
+Dropout 轮换、12-29 第二次归因；`div` 以分红覆盖≥80%+同池对照为去留门槛。
+历史账本与报告保留在 `data/store` 供审计。

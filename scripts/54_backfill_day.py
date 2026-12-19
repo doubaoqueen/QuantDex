@@ -8,7 +8,7 @@
   - 面板截断到 ≤ 当天（run_pipeline 的 _panel 参数）；
   - 状态取当前账本（无成交在途时与历史状态一致），按**当天收盘价**重估净值；
   - 写快照/持仓/日报（INSERT OR REPLACE，幂等，重复跑安全）；
-  - 四账户合并补发一封邮件（主题带「补发」字样）。
+  - 启用的账户合并补发一封邮件（主题带「补发」字样）。
 
 边界：仅适用于"缺口日无待成交订单"的纯估值回填（绝大多数缺口日都如此——
 20 日调仓网格上挂单日本来就稀疏）。若缺口日有未撮合的 pending 订单，
@@ -31,31 +31,33 @@ NO_MAIL = "--no-mail" in sys.argv
 
 
 def detect_gap_day() -> str | None:
-    """找最早的缺口日：有行情分区、是交易日、晚于全部账户的首快照、但 large 账本没有快照。
+    """找最早的缺口日：有行情分区、是交易日，且任一已开账的启用账户缺当日快照。
 
     首快照约束：账户开账之前的日子（各账户 10 月陆续启动）不是缺口，是"还不存在"。
+    D-128：不再只看首个账本——任一启用账户（如 div）单独缺口也能被检出。
     """
     import sqlite3
     cal = pd.to_datetime(pd.read_parquet(STORE_DIR / "meta" / "trade_calendar.parquet")["date"])
     starts = []
-    for db in ("ledger.sqlite", "ledger_2000.sqlite", "ledger_div.sqlite", "ledger_topk.sqlite"):
+    snaps: list[tuple[str, set[str]]] = []
+    for cfg in enabled_accounts().values():
+        db = cfg["ledger"]
         con = sqlite3.connect(f"file:{STORE_DIR / 'sim' / db}?mode=ro", uri=True)
         try:
             d = pd.read_sql("SELECT MIN(date) d FROM account_snapshot", con)["d"].iloc[0]
+            have = set(pd.read_sql("SELECT DISTINCT date FROM account_snapshot", con)["date"])
         finally:
             con.close()
         if d:
             starts.append(str(d))
+            snaps.append((str(d), have))
     floor = min(starts) if starts else "2018-01-01"
-    con = sqlite3.connect(f"file:{STORE_DIR / 'sim' / 'ledger.sqlite'}?mode=ro", uri=True)
-    have = set(pd.read_sql("SELECT DISTINCT date FROM account_snapshot", con)["date"])
-    con.close()
     today = pd.Timestamp.now().normalize()
     for d in sorted(cal[(cal >= pd.Timestamp(floor)) & (cal < today)]):
         ds = str(d.date())
-        if ds in have:
+        if not (STORE_DIR / "market" / "daily_by_date" / f"{ds}.parquet").exists():
             continue
-        if (STORE_DIR / "market" / "daily_by_date" / f"{ds}.parquet").exists():
+        if any(ds > first and ds not in have for first, have in snaps):
             return ds
     return None
 
@@ -72,11 +74,13 @@ def main() -> None:
     cutoff = pd.Timestamp(day)
     panels = {}          # strategy 加载器缓存（corrected/topkdrop 同面板）
     results = []
+    rebalance_hits: list[str] = []
 
     def panel_for(strategy: str):
         key = "dividend" if strategy == "dividend" else "base"
         if key not in panels:
-            panels[key] = _load_panel(store, "000300", with_dividend=(key == "dividend"))
+            panels[key] = _load_panel(store, "000300", with_dividend=(key == "dividend"),
+                                      universe_name="mainboard")
         p = panels[key]
         return p[p["date"] <= cutoff].copy()
 
@@ -87,8 +91,11 @@ def main() -> None:
                              db_path=STORE_DIR / "sim" / cfg["ledger"],
                              label=cfg["reports"], strategy=cfg["strategy"],
                              max_positions=cfg["max_positions"],
+                             universe="mainboard",
                              _panel=panel_for(cfg["strategy"]))
             results.append((cfg["group"], r))
+            if r.get("rebalance_day"):
+                rebalance_hits.append(cfg["label"])
         except Exception as e:  # noqa: BLE001  单账户失败不拖垮回填
             import traceback
             traceback.print_exc()
@@ -108,12 +115,18 @@ def main() -> None:
         print(">> SMTP 未配置，跳过补发")
         return
     body = combine_reports(day, [{"title": t, "text": r["report_text"], "nav": r["nav"],
-                                 "day_ret": r.get("day_ret"), "cum_ret": r.get("cum_ret")}
+                                 "day_ret": r.get("day_ret"), "cum_ret": r.get("cum_ret"),
+                                 "brief": r.get("brief")}
                                 for t, r in results])
     note = (f"\n\n> 补发说明：{day} 的 19:00 定时任务未触发，本邮件由缺口回填"
             f"（54 号脚本，D-101）于 {pd.Timestamp.now():%Y-%m-%d %H:%M} 补发；"
             f"净值按 {day} 收盘价重估。\n")
-    subj = f"QuantDex 影子盘日报 {day}（补发）"
+    pending_any = any(int(r.get("pending") or 0) > 0 for _, r in results)
+    base = f"QuantDex 影子盘日报 {day}（补发）"
+    if rebalance_hits:   # D-127/D-135：补发的换手日也必须在标题可见
+        subj = ("【调仓日】" + ("[需审批] " if pending_any else "[无需操作] ") + base)
+    else:
+        subj = ("[需审批] " if pending_any else "[无需操作] ") + base
     ok = send_report(subj, body + note)
     if ok:
         marker.write_text(f"backfill mail sent {pd.Timestamp.now()}\n", encoding="utf-8")

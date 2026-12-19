@@ -4,6 +4,7 @@
 ① 创业板 2020-08-24 注册制前真实 ±10%（2018 起的回测里涨停买进被误放行）；
 ② 科创板/注册制后创业板的 ST 仍按所在板幅度（旧实现一律压到 ±5%）；
 ③ 北交所 ±30% 缺失。
+④ D-132：主板 ST/*ST 自 2026-07-06 起由 ±5% 并轨到 ±10%（当前/实盘口径应按 10%）。
 """
 import pandas as pd
 
@@ -13,10 +14,27 @@ from config import board_limit
 def test_main_board_and_st():
     assert board_limit("600519") == 0.10
     assert board_limit("000001") == 0.10
-    assert board_limit("600519", "ST长油") == 0.05
-    assert board_limit("600519", "*ST长油") == 0.05
-    assert board_limit("600519", "st长油") == 0.05      # 大小写不敏感
-    assert board_limit("600519", "ST 长油") == 0.05     # 含空格（去空格后判定）
+    # 现行（date=None）主板 ST 已并轨 ±10%（D-132）
+    assert board_limit("600519", "ST长油") == 0.10
+    assert board_limit("600519", "*ST长油") == 0.10
+    assert board_limit("600519", "st长油") == 0.10      # 大小写不敏感
+    assert board_limit("600519", "ST 长油") == 0.10     # 含空格（去空格后判定）
+
+
+def test_mainboard_st_10pct_timeline():
+    """D-132：2026-07-06 起主板 ST/*ST 涨跌幅由 ±5% 调整为 ±10%。"""
+    assert board_limit("600519", "ST长油", date="2026-07-03") == 0.05
+    assert board_limit("600519", "ST长油", date="2026-07-05") == 0.05
+    assert board_limit("600519", "ST长油", date="2026-07-06") == 0.10
+    assert board_limit("600519", "ST长油", date=pd.Timestamp("2026-07-06")) == 0.10
+    assert board_limit("600519", "ST长油", date="2026-12-18") == 0.10
+    assert board_limit("600519", "*ST长油", date="2026-07-06") == 0.10
+    # 普通主板不受影响
+    assert board_limit("600519", date="2026-07-03") == 0.10
+    assert board_limit("600519", date="2026-07-06") == 0.10
+    # 创业板/科创板 ST 不受主板并轨影响（各自年代口径）
+    assert board_limit("300750", "ST某股", date="2026-07-06") == 0.20
+    assert board_limit("688009", "ST某股", date="2026-07-06") == 0.20
 
 
 def test_gem_anachronism_fixed():

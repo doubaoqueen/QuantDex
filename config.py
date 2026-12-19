@@ -4,6 +4,7 @@ from pathlib import Path
 
 # 项目根目录（本文件所在目录）
 BASE_DIR = Path(__file__).resolve().parent
+OPEN_ITEMS_PATH = BASE_DIR / "config" / "open_items.json"   # D-134：open-loop register
 
 # 数据目录
 DATA_DIR = BASE_DIR / "data"
@@ -25,6 +26,10 @@ REGISTRY_PATH = STORE_DIR / "registry.parquet"
 # 默认抓取参数
 DEFAULT_START_DATE = "20150101"     # 默认日线起始
 TRADING_DAYS_PER_YEAR = 250         # 年化交易日
+# 因子/实盘面板统一起点（D-127）：实盘选股、候选池与调仓排程必须共用同一锚点。
+# 此前控制台「下一排程日」用 600519 的首日 2015-01-05 算 [::20] 网格，与流水线面板
+# 的 2018-01-02 起点错位，导致排程日显示错误甚至消失（换手日无提醒）。
+PANEL_START = "20180101"
 
 # 网络请求重试
 MAX_RETRIES = 3
@@ -80,7 +85,11 @@ BENCH_DIVIDEND_YIELD = 0.02
 #   创业板 2020-08-24 注册制改革：±10% → ±20%（ST 同升）；此前 ST ±5%
 #   科创板 2019-07-22 开市即 ±20%（含 ST；上市前 5 日无涨跌停，未建模）
 #   北交所 2021-11-15 开市 ±30%（4/8/92 号段；开市前属新三板，本系统不覆盖）
+#   主板 ST/*ST 2026-07-06 起 ±5% → ±10%（与主板普通股一致；之前 ±5%）
+#   主板新股上市前 5 日无涨跌停（2023 全面注册制）尚未建模（需上市日；当前候选池
+#   需 ~70 行历史，正常选股不会命中，但事件/涨停研究要留意）
 GEM_REG_START = "2020-08-24"
+MAINBOARD_ST_10_START = "2026-07-06"
 
 
 def _as_iso_date(date) -> str | None:
@@ -110,7 +119,8 @@ def board_limit(symbol: str, name: str | None = None, date=None) -> float:
       - 北交所（4/8/92 开头）±30%；
       - 科创板 688 ±20%（含 ST）；
       - 创业板 300/301：2020-08-24 起 ±20%（含 ST），此前 ±10%（ST ±5%）；
-      - 主板 ±10%，ST ±5%。
+      - 主板 ±10%；主板 ST/*ST：2026-07-06 前 ±5%，之后 ±10%（D-132）。
+        date=None 按现行规则（当前为 10%）；历史回测/撮合务必传成交日。
     ST 依据证券简称（需调用方传 name；不传按非 ST 处理——回测侧拿不到名称时，
     历史 ST 股会按非 ST 幅度判定，属已知边界。注：F-21 修复后撮合侧 pipeline
     已传名，方向与旧注释相反；回测侧 portfolio 仍不传名）。
@@ -129,7 +139,9 @@ def board_limit(symbol: str, name: str | None = None, date=None) -> float:
         return 0.05 if is_st else 0.10
     if c.startswith(STAR_PREFIX):                 # 科创板：含 ST 均 ±20%
         return 0.20
-    return 0.05 if is_st else 0.10                # 主板
+    if is_st:                                     # 主板 ST/*ST：2026-07-06 并轨到 ±10%
+        return 0.10 if (d is None or d >= MAINBOARD_ST_10_START) else 0.05
+    return 0.10                                   # 主板普通股
 
 
 def rate_on(history: tuple[tuple[str | None, float], ...], date=None) -> float:

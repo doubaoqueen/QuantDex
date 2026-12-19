@@ -37,6 +37,16 @@ const pace = computed(() => {
   if (!d || d.held_days === null || d.held_days === undefined) return null
   return Math.min(100, (d.held_days / d.rebalance) * 100)
 })
+const pendingN = computed(() => Number(data.value?.pending) || 0)
+const skipText = computed(() => {
+  // D-127：全局排程日只是候选日——本账户持有不足 20 日会按 D-057 顺延，
+  // 不能把一个"届时不会换"的日期当成换手提醒。
+  const d = data.value
+  if (!d || !d.next_sched_skipped || d.held_at_next_sched === null
+      || d.held_at_next_sched === undefined) return ''
+  const nxt = d.next_rebalance ? `顺延至 ${d.next_rebalance}` : '跳过本次排程'
+  return `本账户届时持有 ${d.held_at_next_sched}/${d.rebalance} 个交易日，将${nxt}（D-057）`
+})
 const driftLabel = computed(() => {
   const p = data.value?.overlap_pct
   if (p === null || p === undefined) return '-'
@@ -58,6 +68,34 @@ const showRows = (list) => (list || []).slice(0, 20)
     <div v-if="err" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{{ err }}</div>
     <div v-else-if="!data" class="py-5 text-center text-xs text-slate-400">加载中…</div>
     <template v-else>
+      <!-- D-127：换手日提醒——此前只显示一个灰色"下一排程日"，且因网格错锚
+           在真实换手日当天反而不显示/显示成别的日期，用户完全收不到提醒。 -->
+      <div v-if="data.rebalance_today"
+           class="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="rounded-md bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-white">今日调仓日</span>
+          <span class="tabular font-semibold">{{ data.next_sched }}</span>
+          <span v-if="pendingN > 0"
+                class="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-700">
+            待审批 {{ pendingN }} 笔
+          </span>
+        </div>
+        <p class="mt-1 leading-relaxed">
+          <template v-if="pendingN > 0">
+            待成交订单已生成：请到控制台「调仓审批」确认，不否决默认下一交易日开盘执行。
+          </template>
+          <template v-else>
+            今晚 19:00 流水线将生成待成交订单，请在下一交易日开盘前到「调仓审批」确认（不否决默认执行）。
+          </template>
+        </p>
+      </div>
+      <div v-else-if="data.sched_today"
+           class="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        今日（{{ data.next_sched }}）是全局排程日，但已持有 {{ data.held_days }} 个交易日
+        （含成交日）&lt; {{ data.rebalance }}，本账户按 D-057 不调仓。
+        <template v-if="data.next_rebalance">下一次调仓 {{ data.next_rebalance }}。</template>
+      </div>
+
       <!-- ① 调仓节奏 -->
       <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <span class="text-slate-500">调仓节奏</span>
@@ -68,8 +106,20 @@ const showRows = (list) => (list || []).slice(0, 20)
           {{ data.held_days === null ? '尚无成交' : `已持有 ${data.held_days} / ${data.rebalance} 个交易日` }}
         </span>
         <span class="text-slate-400" v-if="data.last_fill">最近成交 {{ data.last_fill }}</span>
-        <span class="text-slate-400" v-if="data.next_sched">下一排程日 {{ data.next_sched }}</span>
+        <span class="text-slate-500" v-if="data.next_sched && !data.sched_today">
+          下一排程日 <b class="font-medium text-slate-700">{{ data.next_sched }}</b>
+          <template v-if="data.days_to_sched !== null && data.days_to_sched !== undefined">
+            （{{ data.days_to_sched }} 个交易日后）
+          </template>
+        </span>
+        <span class="text-slate-500" v-else-if="data.next_rebalance && !data.rebalance_today && !data.sched_today">
+          下一次调仓 <b class="font-medium text-slate-700">{{ data.next_rebalance }}</b>
+        </span>
+        <span class="text-slate-400" v-else-if="!data.next_sched && !data.sched_today && data.calendar_end">
+          下一排程日待交易日历更新（当前日历止于 {{ data.calendar_end }}）
+        </span>
       </div>
+      <div v-if="skipText" class="mt-1 text-[11px] text-amber-700">{{ skipText }}</div>
 
       <!-- ② 行业迁移对比 -->
       <div class="mt-4">

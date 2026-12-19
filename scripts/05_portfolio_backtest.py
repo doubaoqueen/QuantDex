@@ -55,13 +55,31 @@ def main() -> None:
     rebalance = int(sys.argv[3]) if len(sys.argv) > 3 else 20
 
     store = ParquetStore()
-    pit = universe.load_pit_constituents(index_code, store)
-    symbols = universe.pit_union_symbols(index_code, store)
+    # D-124：股票池二选一。csi300=指数 PIT 成分（D-028 起的历史口径）；
+    # mainboard=无门槛主板全池（用户 2026-12-08 指认：真正能买的是主板，
+    # 沪深300 只是指数成分且含创/科——10 万/50 万门槛，与"我能买什么"无关）。
+    universe_name = "csi300"
+    if "--universe" in sys.argv:
+        i = sys.argv.index("--universe")
+        universe_name = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+    if universe_name not in ("csi300", "mainboard"):
+        raise SystemExit(f"未知 --universe {universe_name!r}（合法：csi300 / mainboard）")
+    if universe_name == "mainboard":
+        pit = universe.load_mainboard_pit(store)
+        symbols = sorted(pit["symbol"].unique())
+        bench_code = "000300"          # 基准仍用沪深300，两池同基准才可比
+        uni_suffix = "_mb"
+    else:
+        pit = universe.load_pit_constituents(index_code, store)
+        symbols = universe.pit_union_symbols(index_code, store)
+        bench_code = index_code
+        uni_suffix = ""
+    print(f">> 股票池[{universe_name}]：{len(symbols)} 只历史并集，基准 {bench_code}")
     # D-118：默认按**当日** ST 状态剔除（61 号脚本的 meta/st_flag）；--st-today 回旧口径对照
     st_mode: bool | str = "today" if "--st-today" in sys.argv else True
     st_flag = load_st_flag(store)
 
-    print(f">> 构建 PIT 因子面板（{index_code}，{len(symbols)} 只历史成分）...")
+    print(f">> 构建 PIT 因子面板（{universe_name}，{len(symbols)} 只历史并集）...")
     panel = build_factor_panel(store, symbols, start=START_DATE,
                                pit_constituents=pit, exclude_st=st_mode)
     _print_st_filter(panel.attrs.get("st_filter"))
@@ -110,11 +128,11 @@ def main() -> None:
 
     bench_ret = None
     try:
-        b = get_kline(index_code, adjust="none", store=store)
+        b = get_kline(bench_code, adjust="none", store=store)
         b = b.set_index("date")["close"]
         # D-118：基准改全收益近似（价格指数 + 2%/年股息，D-096 强制口径①）
         bench_ret = benchmark_total_return(b)
-        print("   基准：", index_code, "（全收益近似：价格指数 + 2%/年股息）")
+        print("   基准：", bench_code, "（全收益近似：价格指数 + 2%/年股息）")
     except FileNotFoundError:
         print("   [warn] 无指数日线，跳过基准对比（可在 02 脚本补指数后再跑）")
 
@@ -154,9 +172,20 @@ def main() -> None:
     out = STORE_DIR / "portfolio_results"
     out.mkdir(parents=True, exist_ok=True)
     suffix = "_div" if strategy == "dividend" else ("_tk" if strategy == "topkdrop" else "")
-    tag = f"{index_code}_top{top_n}_reb{rebalance}" + suffix
+    tag = f"{index_code}_top{top_n}_reb{rebalance}" + suffix + uni_suffix
     res["nav"].rename("nav").to_frame().to_parquet(out / f"nav_{tag}.parquet")
     W.to_parquet(out / f"weights_{tag}.parquet")
+    # D-124：池内等权日收益（同 PIT + 同日 ST 剔除口径）——用来回答"变强是选股
+    # 能力，还是仅仅吃到了更宽池子的 beta"。没有这条基准，宽池跑赢很容易被误读成 alpha。
+    try:
+        ew = panel.groupby("date")["ret"].mean().sort_index().dropna()
+        ew_df = (ew.rename("ret").to_frame().reset_index()
+                 .rename(columns={"index": "date"}))
+        ew_df.attrs = {}          # panel.attrs 带 Timestamp，pyarrow 序列化会失败
+        ew_df[["date", "ret"]].to_parquet(out / f"ew_{tag}.parquet")
+        print(f"   池内等权基准：{len(ew)} 个交易日 → ew_{tag}.parquet")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 池内等权基准写入失败: {e}")
 
     # --no-archive（D-117）：日更链里每晚刷新回测产物时不写实验存档——
     # 时间戳 JSON 一天 6 份会把研究档案刷屏；手动跑研究时默认照旧存档。
@@ -167,7 +196,7 @@ def main() -> None:
             from src.analysis.experiments import record
             record("portfolio_backtest",
                    params={"index": index_code, "top_n": top_n, "rebalance": rebalance,
-                           "strategy": strategy},
+                           "strategy": strategy, "universe": universe_name},
                    metrics={k: (float(v) if isinstance(v, (int, float)) else v)
                             for k, v in perf.items()},
                    notes="05 保真口径（佣金含最低5元/印花/过户/滑点/涨跌停停牌跳过）",

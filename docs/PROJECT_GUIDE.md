@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="QuantDex logo" width="110">
+</p>
+
 # QuantDex 功能与脚本说明书
 
 > 面向：项目所有者（金融刚入门、以学习为目的）
@@ -38,7 +42,8 @@ python scripts/02_update_market.py            # 行情（观察池）
 python scripts/04_factor_research.py          # PIT 全量行情 + 因子研究（抓+算，最耗时）
 
 # 日常（已自动化，无需手动）
-# 任务计划 19:00 → run_daily.bat → 02b 日线/指数 → 10 四账户 + 邮件 → 02b 分钟线（D-090：分时在邮件之后）
+# 任务计划 19:00 → run_daily.bat → 02b 日线/指数（沪深300 池）→ 10 启用账户 + 邮件
+#   → 64 --daily（无门槛主板 2415 只增量，D-124/A）→ 02b 分钟线（D-090：分时在邮件之后）
 ```
 
 ---
@@ -76,8 +81,10 @@ QuantDex/
 | **行情更新（PIT 全量）** | `02b_update_pit.py` | 网络 | `market/daily/*` | 00 |
 | 财务/估值/资金流/宏观 | `03_fetch_alternative.py` | 网络 | `financials/`、`valuation/` 等 | 01 |
 | **因子抓取 + 检验** | `04_factor_research.py` | 网络+本地 | `factor_results/` | 00/01 |
-| **组合回测** | `05_portfolio_backtest.py`（第4参可传 `dividend`） | 本地 | `portfolio_results/`（div 版带 `_div` 后缀） | 04 |
-| **walk-forward** | `06_walkforward.py`（第2参可传 `dividend`） | 本地 | `walkforward_results/` | 04 |
+| **组合回测** | `05_portfolio_backtest.py`（第4参可传 `dividend`；`--universe mainboard` 切无门槛主板池） | 本地 | `portfolio_results/`（主板版带 `_mb` 后缀） | 04 |
+| **walk-forward** | `06_walkforward.py`（第2参可传 `dividend`；`--universe mainboard`） | 本地 | `walkforward_results/`（主板版带 `_mb` 后缀） | 04 |
+| **主板池数据** | `64_fetch_mainboard.py` | 网络 | `market/daily/*` + `meta/st_flag` | 01 |
+| **两池对比** | `65_universe_compare.py` | 本地 | `research_results/universe_compare.*` | 05/06 |
 | 账本演示 | `07_ledger_demo.py` | 本地 | 临时账本（不碰生产） | 无 |
 | **影子盘流水线** | `08_daily_pipeline.py` | 本地 | 账本 + `reports/` + 邮件 | 02b/04 |
 | 邮件连通测试 | `09_test_mail.py` | 网络 | 测试邮件 | `.env` |
@@ -109,8 +116,10 @@ QuantDex/
 - **12_fetch_dividends.py**：分红增量抓取（835/949 已完成），可断点续跑。
 
 ### 研究层
-- **05_portfolio_backtest.py**：组合/截面回测。命令 `python scripts/05_portfolio_backtest.py [指数] [TopN] [调仓日] [corrected|legacy]`。当前结果（开盘执行口径 D-034）：+39.81%（2018–2026）、MDD -29.26%。
-- **06_walkforward.py**：逐年训练选参 → 样本外。开盘口径（D-034）：OOS +32.30%、年化 6.21%、IR 0.71、MDD -14.48%。
+- **05_portfolio_backtest.py**：组合/截面回测。命令 `python scripts/05_portfolio_backtest.py [指数] [TopN] [调仓日] [corrected|legacy]`；`--universe mainboard` 改跑无门槛主板全池（D-124，产物带 `_mb`）。当前结果（开盘执行口径 D-034）：+39.81%（2018–2026）、MDD -29.26%（沪深300 池）。
+- **06_walkforward.py**：逐年训练选参 → 样本外。开盘口径（D-034）：OOS +32.30%、年化 6.21%、IR 0.71、MDD -14.48%（沪深300 池）。
+- **64_fetch_mainboard.py**：无门槛主板池（沪深主板 3490 只，含退市）日线 + 按日 ST 回填；在市走新浪 qfq、退市走 baostock（D-124）。
+- **65_universe_compare.py**：两池对比（全样本 / walk-forward / 池内等权 / 逐年），产出 `research_results/universe_compare.json` 供控制台「复盘」页展示。
 - **11_neutralize_factors.py**：市值中性化（市值代理 = 成交额/(换手率/100)）。结论：turnover/vol 中性化后仍显著；amihud 翻正。
 - **demo_analysis.py**：单标的质检→概览→分年度→双均线回测→出图。
 
@@ -118,11 +127,13 @@ QuantDex/
 - **07_ledger_demo.py**：账本演示（临时库，绝不碰生产）。
 - **08_daily_pipeline.py**：影子盘流水线。`--capital/--db/--label/--max-positions/--dry-run/--no-push`。
 - **10_daily_run.py**：每日一键（更新→大账户→小账户→邮件）；`--skip-update` 只跑账户。
+  **D-125 起实盘/候选池默认主板上池（00/60）**：`_load_panel(universe_name="mainboard")`、
+  `run_pipeline(universe="mainboard")`；`universe="csi300"` 可回旧口径对照。
 - **09_test_mail.py**：邮件配置与连通性测试（`.env`：SMTP_HOST/PORT/USER/PASS/REPORT_TO，已 gitignore）。
 
 ### 调度
 - **13_setup_task.ps1**：Windows 任务计划安装/卸载（每天 19:00，错过补跑）。**任务名 `QuantDex Daily`，已安装（2026-10-21），下次 10-22 19:00。**
-- **run_daily.bat**：任务实际动作：`02b_update_pit.py` → `10_daily_run.py --skip-update`，日志 `data/store/logs/daily_run.log`。
+- **run_daily.bat**：任务实际动作：`02b_update_pit.py`（沪深300 池）→ `10_daily_run.py --skip-update`（邮件）→ `64_fetch_mainboard.py --daily`（无门槛主板增量，D-124/A）→ 分钟线 → 回测刷新，日志 `data/store/logs/daily_run.log`。
 - **14_scheduler.py**：Python 原生调度（APScheduler），`--run-now` 立即执行；需常驻 + 开机自启（与任务计划二选一，不要同时跑）。
 
 ---
@@ -141,10 +152,11 @@ QuantDex/
 | `factor_results/` | IC 汇总、分层净值、size_panel、中性化结果 | — |
 | `portfolio_results/` | 组合净值/权重/图 | — |
 | `walkforward_results/` | 折明细、样本外净值 | — |
-| `reports/large|small/` | 影子盘日报（Markdown） | — |
-| `sim/ledger.sqlite` | 大账户账本（SQLite WAL） | — |
-| `sim/ledger_2000.sqlite` | **2000 元账户账本** | — |
+| `reports/{div,topk}/` | 当前启用账户日报（Markdown）；`large/`、`small/` 为 D-128/D-129 归档历史 | — |
+| `sim/ledger.sqlite` | 大账户账本（D-129 已停用归档） | — |
+| `sim/ledger_2000.sqlite` | 2000 元账户账本（D-128 已停用归档） | — |
 | `sim/ledger_div.sqlite` | **红利账户账本**（低换手+低波+股息率，D-027） | — |
+| `sim/ledger_topk.sqlite` | 换手账户账本（D-129 起默认主账户） | — |
 | `logs/` | daily_run.log / scheduler.log | — |
 
 **口径铁律**：复权文件禁止混写；qfq 收益已含分红（不要再叠加，见 DECISIONS D-007）。
@@ -161,14 +173,14 @@ QuantDex/
 
 ## 7. 当前状态与关键数字
 
-- 组合回测（2018-01~2026-10，Top50/20日，保真+**开盘执行**口径 D-034）：**+39.81%**，MDD -29.26%
-- walk-forward（2022–2026 OOS，开盘口径 D-034）：**+32.30%**，年化 6.21%，IR 0.71，MDD -14.48%
-- 市值中性化：turnover_20 IC -0.0499（t -2.23）、vol_20 -0.0466（t -2.06）→ 不是纯小盘代理
-- 影子盘：large 49 持仓；small 3 持仓（2000 元）；**div 红利账户 49 挂单（2026-10-24 起，D-027）**——开盘口径（D-034）：红利 WF 样本外 +55.27%/IR 0.91，topk +76.24%/IR 1.10，现行 +32.30%/IR 0.71，并行前瞻验证
+- 组合回测（2018-01-02~2026-12-16，主板 Top50/20，保真+开盘执行，12-16 产物）：**+39.35%** / 年化 3.89% / MDD -34.92%；同池等权 **+51.63%**（策略跑输 12.28pp）；沪深300 池 +28.87% / MDD -32.07%（D-124/D-125；**固定 Top50/20 不被历史证据支持**）
+- walk-forward（主板，12-16 对比产物）：年化 16.40%、MDD -19.60%、相对同池等权 +5.59pp/年、IR_vs_EW 0.27；它是另一套选参协议，不能与固定 Top50/20 混比
+- 影子盘（D-128/D-129，4→2）：**topk**（TopkDropout，默认主账户，+0.23%）与 **div**（红利，条件卫星，+3.77%）每日运行；`large`（corrected，-1.46%）与 `small`（2000 元执行验证，-5.04%）停用归档，历史只读。`topk` 承担 12-28 首次真实 Dropout 轮换 + 688 退出 + 12-29 归因；`div` 分红覆盖率约 22% 是 12-29 后去留的硬门槛，不达标则归档 → 最终 topk 单主账户
 - 行业中性化（D-021）：低换手/低波行业内仍显著（turnover IC -0.032/t -2.47），约一半 IC 来自行业间差异
 - 市场状态过滤器（D-022）：R1/R2 回测均大幅吃收益且不改善 MDD——**不启用**
-- 测试：**80+ passed**
-- 决策日志：D-001 ~ D-008（T+1、费用、保真回测、WF、中性化、双账户、分红口径、调度崩溃）
+- 当前证据判断：**没有统计显著 alpha**（随机对照 B 74 分位；481 挖矿 0 存活；D-010 未决）；8 周/90 天不能裁决，改为长观察 + 执行归因（D-128 / TRANSFORMATION_PLAN）
+- 测试：全量最近一次 175 过 / 1 已知失败（D-120 Sortino WIP，与主线无关）；D-128 受影响用例复跑通过
+- 决策日志：D-001 ~ D-128（2026-12-17 起见 TRANSFORMATION_PLAN）
 
 ---
 
@@ -223,24 +235,33 @@ QuantDex/
 | **夏普 / IR** | 每承受 1 份波动换来多少收益，越高越"稳赚" | 回测绩效「夏普比率 / 信息比率」 |
 | **前复权（qfq）** | 把历史价格按分红送股调整到"今天可比"，否则除权日会有假跳空 | 行情文件名 `__qfq`；收益计算默认用它 |
 | **T+1** | 今天买明天才能卖（A 股规则）；本项目撮合按「今日收盘挂单 → 明日开盘价成交」 | 订单面板「人工挂单（T+1 开盘撮合）」 |
-| **涨跌停** | 主板 ±10%、创业板/科创板 ±20%、ST ±5%；到价买不进/卖不出 | 撮合拒单 + 「涨跌停观察」面板 |
+| **涨跌停** | 主板 ±10%（主板 ST 2026-07-06 前 ±5%、之后 ±10%）、创业板/科创板 ±20%；到价买不进/卖不出 | 撮合拒单 + 「涨跌停观察」面板 |
 | **因子** | 每天给每只股票打的一个分（如换手率越低分越高），用于排序选股 | 「因子」面板的三列分数 |
 | **IC / NW-t** | 打分与未来收益的相关性；NW-t 是更严格的显著性检验，\|t\|>2 才算数 | 因子研究输出（DECISIONS D-042） |
 | **分层回测** | 按分数把股票分 5 组，看各组收益是否"分越高赚越多"（单调） | 04 脚本输出 |
 | **walk-forward** | 每年只用"以前的数据"重新选参数，防止"对着答案调参" | 06 脚本；控制台「回测」面板蓝线 |
 | **PIT / 幸存者偏差** | 用"当时真实的指数成分"回测，否则只有活下来的好公司入选，结果虚高 | 00 脚本 + D-042 的 FDR 检验 |
-| **影子盘** | 假钱真记账：挂单、撮合、日报全按真实规则走，一分钱不投 | 四个账户 = 4 条影子盘 |
+| **影子盘** | 假钱真记账：挂单、撮合、日报全按真实规则走，一分钱不投 | 当前 2 个启用账户（D-129），large/small 已归档 |
 | **调仓节奏 20 日** | 策略每 20 个交易日按纪律换一次仓，平时不动作 | 「策略动向」面板进度条 |
-| **红利版 / topk / 现行版** | 同一套框架跑的三种策略配方，影子盘并行验证谁更稳 | 账户下拉里的分组 |
+| **红利版 / 换手** | 两套配方（TopkDropout 主 / dividend 条件），影子盘并行验证 | 账户下拉里的分组；corrected 的 large/small 已归档 |
 
 ---
 
 ## 12. 每日 / 每周操作 SOP
 
 **每天（约 1 分钟，全靠自动化）**：
-1. 看 19:00 后到的**邮件日报**（四个账户合并一封）。没到 → 看第 13 节排错。
+1. 看 19:00 后到的**邮件日报**（启用账户合并一封）。**先看主题**：`[无需操作]` 可直接略过，
+   `[需审批]`/`【调仓日】[需审批]` 才需要处理，`⚠️[...]` 表示异常。再读顶部「今日动作」/「今天做什么」：
+   有审批就处理，默认「无需操作」；再看「组合 vs 基准」与「出池/现金」；明细在下方。
+   「未结事项」来自 `config/open_items.json`（open-loop），逾期/临近到期会显示；状态需人工更新。
+   **D-137 起合并邮件只发 Decision Brief 摘要**（约 1 屏），完整持仓/成交/自检/预警在
+   控制台「报告」或 `data/store/reports/<账户>/<日期>.md`；邮件里会给链接路径。
+   **D-133/D-134 新格式从 12-21 日更生效**，12-18 及之前旧报告不重写。没到 → 看第 13 节排错。
 2. 有空就开控制台（开机自启）：看账户卡（今天赚亏）、涨跌停观察、策略动向进度条。
 3. 想手动干预：订单面板「人工挂单」输入代码/数量 → 次日开盘按现价撮合。
+   想否决整次调仓：点「全部否决」——D-135 起服务端会重查全部 pending、回查剩余=0 才提示完成，
+   仍显示"未完成/仍有 N 笔"时刷新重试；审计日志 `data/store/logs/webapp_audit.log` 记录
+   `all=1 n=... pending_before=... pending_after=...`。
 
 **每周（5 分钟）**：
 - 打开 `data/store/logs/` 扫一眼 `webapp_run.log` 尾部有没有异常（`Traceback`、`失败 N`）。
@@ -274,6 +295,37 @@ QuantDex/
 
 ---
 
+## 14. 信息层与 Hermes（D-130，影子草稿）
+
+> 这是 2026-12 转型的第一步，**只读、影子、不进邮件/信号/交易**；当前证据只有公告标题/类型。
+
+- 本机 Qwen4：`D:\qwen4`（llama.cpp + UD-Q4_K_M，OpenAI 兼容 `http://127.0.0.1:8080/v1`，
+  模型名 `qwen4`）。启动：`powershell -ExecutionPolicy Bypass -File D:\qwen4\start-qwen4.ps1`；
+  Hermes 已配置 `qwen4-local`。不是 Ollama，也不需要云额度。
+- 公告证据入库：`python scripts/71_evidence_ingest.py 2026-12-16`。默认只保留启用账户持仓
+  + 各策略候选 Top50 + 手工观察池（`data/store/evidence/watchlist.json` 可选）；来源为东方财富
+  公告索引（标题/类型/日期/URL），PIT 记 `available_at = 公告日期 23:59`。库位置：
+  `data/store/evidence/evidence.sqlite`。
+- 影子简报：`python scripts/72_evidence_brief.py --date 2026-12-16`（Qwen4 叙述；`--no-llm`
+  走确定性模板）；一键收盘后流程：`python scripts/73_evidence_daily.py`（最近已收盘日入库+
+  简报，写 `data/store/logs/evidence_run.log`，**不发邮件**）。产物
+  `data/store/briefs/YYYY-MM-DD.{md,json}`；含 `[E#]` 引用、覆盖缺口、
+  免责声明。LLM 输出要过引用/数字/禁语校验，不过就自动回退确定性。
+- Hermes 接入：已注册只读 MCP `quantdex`（8 工具：状态/账户/候选/策略动向/日报/公告检索/
+  简报/市场状态），并安装技能 `quantdex-research`。可用 `hermes mcp test quantdex` 自检；
+  例：`hermes -z "查一下当前账户状态" --skills quantdex-research`。
+- 只读入口：**财务研究请用独立 profile 的 wrapper** `C:\Users\Administrator\.local\bin\quantdex.bat`
+  （如 `quantdex.bat -z "查账户状态" --skills quantdex-research`；wrapper 未进 PATH）。
+  该 profile 关闭了 terminal/file/browser/code_execution/computer_use 等，只留 quantdex MCP +
+  skills/todo/clarify；默认 profile 仍有全量工具，不要混用。
+- 边界：只有标题级证据，**没有公告全文**；证据库目前只有 2026-12-16 一天；未做金标集、
+  10 天影子期、事件研究、定时入库、邮件接入；未做独立只读 profile——Hermes 默认配置仍有
+  terminal/browser 等全量工具与 `approvals.mode: off`，给财务任务前需建 L0 只读 profile。
+- 人工防线：简报是影子草稿，**不得自动进入邮件/信号/交易**；公告结论必须点 URL 核对原文；
+  不构成投资建议。
+
+---
+
 ## 从模拟到实践（D-104，2026-11-20 定稿）
 
 项目终点线（D-068 构想一 / D-076 体检 / D-098 归因校准）落地路径，三线并行：
@@ -284,7 +336,7 @@ QuantDex/
 2. **技术预研线**：BrokerAdapter 接口已抽（src/live/broker.py，shadow/qmt 双实现）；
    xtquant 预研完成（依赖链：xtquant → QMT 客户端常驻 → 券商服务）；资金到位后
    对接工程约 1~2 周（xttrader 下单/回报/资金查询）。
-3. **样本外积累线**：影子盘照跑（12-09 调仓、12-29 第二次归因），筹资期 = 期望带
+3. **样本外积累线**：影子盘照跑（12-28 调仓、12-29 第二次归因；D-127 更正旧"12-09"），筹资期 = 期望带
    持续校准期。
 
 真钱第一步：2000 元真实实盘先跑一个月（执行链 + 真钱心理验证），再放大到

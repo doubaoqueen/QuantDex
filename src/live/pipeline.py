@@ -19,13 +19,18 @@
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 
 from config import (
+    BENCH_DIVIDEND_YIELD,
     FEE_RATE,
     LOT,
     MIN_FEE,
+    OPEN_ITEMS_PATH,
+    PANEL_START,
     SLIP_RATE,
     STAMP_RATE,
     STORE_DIR,
@@ -39,6 +44,7 @@ from src.data.storage import ParquetStore
 from src.live.ledger import Ledger
 from src.risk.risk import apply_risk
 from src.strategies.multi_factor import (
+    rebalance_dates,
     topk_dropout_topn,
     turnover_lowvol_dividend_topn,
     turnover_lowvol_reversal_topn,
@@ -75,16 +81,25 @@ def _symbol_name(symbol: str) -> str | None:
 
 
 def _board_limit(symbol: str, date=None) -> float:
-    # 涨跌停幅度：带名称判 ST ±5%（D-071 修复 F-21），带成交日按当年制度判
+    # 涨跌停幅度：带名称判 ST；带成交日按当年制度判（D-071/D-132：主板 ST 2026-07-06 起 ±10%）
     # 创业板/科创板口径（深检 2026-11-22；date=None 时为现行规则）
     return board_limit(symbol, _symbol_name(symbol), date=date)
 
 
 # ---------------------------------------------------------------- 数据准备
 def _load_panel(store: ParquetStore, index_code: str,
-                with_dividend: bool = False) -> pd.DataFrame:
-    pit = universe.load_pit_constituents(index_code, store)
-    symbols = universe.pit_union_symbols(index_code, store)
+                with_dividend: bool = False,
+                universe_name: str = "csi300") -> pd.DataFrame:
+    # D-125（用户裁决 2026-12-08）：实盘选股池可切「无门槛主板」（00/60 开头）。
+    # csi300 = 旧口径（含创业板/科创板，用户买不了）；mainboard = 沪深主板 PIT。
+    if universe_name == "mainboard":
+        pit = universe.load_mainboard_pit(store)
+        symbols = sorted(pit["symbol"].unique())
+    elif universe_name == "csi300":
+        pit = universe.load_pit_constituents(index_code, store)
+        symbols = universe.pit_union_symbols(index_code, store)
+    else:
+        raise ValueError(f"未知 universe_name={universe_name!r}（csi300/mainboard）")
     div = None
     if with_dividend:
         try:
@@ -92,7 +107,7 @@ def _load_panel(store: ParquetStore, index_code: str,
         except Exception as e:  # noqa: BLE001
             print(f"[dividend] 分红面板加载失败，dy_ttm 将全为空: {e}")
     # D-071：实盘选股池剔除 ST/*ST（今日简称口径，无前视；截面 rank 前剔除）
-    return build_factor_panel(store, symbols, start="20180101",
+    return build_factor_panel(store, symbols, start=PANEL_START,
                               pit_constituents=pit, dividend_panel=div,
                               exclude_st=True)
 
@@ -109,15 +124,20 @@ def _load_state(led: Ledger) -> tuple[float, dict[str, float], str | None]:
 
 
 def _held_trading_days(calendar, last_fill, latest) -> int | None:
-    """上次成交日到 latest 之间的交易日数（含 latest、不含成交当日）。
+    """已持有交易日数：成交日算第 1 天，含 latest（D-131 修正 D-057 差一）。
 
     D-057：账户的调仓节奏按这个数字判断，而不是看"今天是不是全局调仓日"——
     建仓日晚于排程时，两者会打架（账户只持有几天就被再换一遍）。
+
+    排程网格每 20 个交易日一格，而成交发生在信号日次一交易日（T+1）：
+    若还排除成交当日，下一个排程日只数到 19 天，会被误判"不满 20 天"再顺延
+    一整格（40 天一轮）。把成交日计入第 1 天后：11-02 信号→11-03 成交，
+    11-30 排程日恰为 20/20；12-28→12-29 成交，下一次排程也恰为 20/20。
     """
     if last_fill is None:
         return None
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(calendar).unique()))
-    return int(((cal > pd.Timestamp(last_fill)) & (cal <= pd.Timestamp(latest))).sum())
+    return int(((cal >= pd.Timestamp(last_fill)) & (cal <= pd.Timestamp(latest))).sum())
 
 
 def _next_trading_day(store: ParquetStore, date: pd.Timestamp):
@@ -595,6 +615,10 @@ def _account_nav(store: ParquetStore, panel: pd.DataFrame, latest: pd.Timestamp,
                 px = float(df[df["date"] <= latest]["close"].iloc[-1])
             except Exception:  # noqa: BLE001
                 px = 0.0
+            # D-125：出池持仓（如切池后的 688xxx）不在面板里，必须把兜底价写回
+            # prices_close——否则 _plan_orders 拿不到价会跳过卖出，永远卖不掉。
+            if px > 0:
+                prices_close[s] = px
         mv += sh * px
     return mv, cash + mv, prices_close
 
@@ -614,7 +638,7 @@ def _rebalance_decision(led: Ledger, panel: pd.DataFrame, W: pd.DataFrame,
     scheduled = latest in W.index
     rebalance_day = scheduled and cadence_ok
     if scheduled and not cadence_ok and not bootstrap:
-        print(f"[cadence] 距上次成交 {held_days} 个交易日 < {rebalance}，"
+        print(f"[cadence] 已持有 {held_days} 个交易日（含成交日）< {rebalance}，"
               f"本次全局调仓日跳过（账户按自己的持有天数走）", flush=True)
     return bootstrap, held_days, cadence_ok, scheduled, rebalance_day
 
@@ -794,6 +818,275 @@ def _persist_day(store: ParquetStore, led: Ledger, latest: pd.Timestamp,
     return cum_cost, check_lines, check_ok, pending_after
 
 
+def _strategy_artifact_tag(strategy: str, top_n: int, rebalance: int,
+                           universe: str = "mainboard",
+                           index_code: str = "000300") -> str:
+    """回测/等权产物文件名 tag：000300_top50_reb20_tk_mb（与 05/06 产物一致）。"""
+    suffix = {"topkdrop": "_tk", "dividend": "_div"}.get(str(strategy), "")
+    mb = "_mb" if universe == "mainboard" else ""
+    return f"{index_code}_top{int(top_n)}_reb{int(rebalance)}{suffix}{mb}"
+
+
+def _next_rebalance_date(latest: pd.Timestamp, rebalance: int):
+    """下一排程日（与流水线同锚：PANEL_START 起每 rebalance 个交易日）。"""
+    path = STORE_DIR / "meta" / "trade_calendar.parquet"
+    if not path.exists():
+        return None, None, None
+    try:
+        cal = pd.DatetimeIndex(sorted(pd.to_datetime(
+            pd.read_parquet(path, columns=["date"])["date"]).unique()))
+        axis = cal[cal >= pd.Timestamp(PANEL_START)]
+        sched = rebalance_dates(axis if len(axis) else cal, rebalance)
+        upcoming = sched[sched > latest]
+        ns = upcoming[0] if len(upcoming) else None
+        days = int(((cal > latest) & (cal <= ns)).sum()) if ns is not None else None
+        return ns, days, (cal.max() if len(cal) else None)
+    except Exception:  # noqa: BLE001
+        return None, None, None
+
+
+def _load_open_items(today=None, horizon_days: int = 14) -> list[dict]:
+    """读取 open-loop register（config/open_items.json）；只返回未完成事项，按到期日排序。"""
+    if not OPEN_ITEMS_PATH.exists():
+        return []
+    try:
+        data = json.loads(OPEN_ITEMS_PATH.read_text(encoding="utf-8"))
+        items = data.get("items", data) if isinstance(data, dict) else data
+        base = pd.Timestamp(today or pd.Timestamp.now()).normalize()
+        out = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            if str(it.get("status", "open")).lower() in ("done", "closed", "cancelled"):
+                continue
+            due = pd.to_datetime(it.get("due"), errors="coerce") if it.get("due") else pd.NaT
+            days = int((due.normalize() - base).days) if not pd.isna(due) else None
+            out.append({
+                "id": str(it.get("id", "")), "title": str(it.get("title", "")),
+                "detail": str(it.get("detail", "")), "owner": str(it.get("owner", "")),
+                "due": (str(due.date()) if not pd.isna(due) else ""),
+                "status": str(it.get("status", "open")),
+                "days_left": days, "overdue": bool(days is not None and days < 0),
+                "due_soon": bool(days is not None and 0 <= days <= horizon_days),
+            })
+        out.sort(key=lambda x: (x["due"] or "9999-12-31", x["id"]))
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _decision_brief(latest: pd.Timestamp, *, label: str, strategy: str,  # noqa: C901, PLR0912, PLR0915
+                    top_n: int, rebalance: int, index_code: str,
+                    universe: str, cash: float, mv: float, nav_now: float,
+                    bench_close: float, positions: pd.DataFrame,
+                    pending_after: pd.DataFrame, held_days: int | None,
+                    scheduled: bool, cadence_ok: bool, bootstrap: bool,
+                    dry_run: bool, day_ret: float, cum_ret: float,
+                    snap_now: pd.DataFrame | None, check_ok: bool = True,
+                    alert_n: int = 0, reject_n: int = 0,
+                    open_items: list[dict] | None = None) -> dict:
+    """Decision Brief v2（D-133）：动作在前 + 同池 EW/全收益基准 + 1σ + 出池/现金。
+
+    返回 {"markdown": [行...], "summary": {...}}；不做任何 IO 写入/交易。
+    """
+    def pct(v) -> str:
+        return "—" if v is None or pd.isna(v) else f"{v:+.2%}"
+
+    def pp(v) -> str:
+        return "—" if v is None or pd.isna(v) else f"{v * 100:+.2f}pp"
+
+    snap = snap_now if snap_now is not None else pd.DataFrame()
+    prior = snap[pd.to_datetime(snap["date"]) < latest] if len(snap) else snap
+    if len(prior):
+        base_date = pd.Timestamp(prior["date"].iloc[0])
+        base_nav = float(prior["total_nav"].iloc[0])
+        bench_base = (float(prior["benchmark_nav"].iloc[0])
+                      if "benchmark_nav" in prior.columns
+                      and pd.notna(prior["benchmark_nav"].iloc[0]) else None)
+        prior_bench = (float(prior["benchmark_nav"].iloc[-1])
+                       if "benchmark_nav" in prior.columns
+                       and pd.notna(prior["benchmark_nav"].iloc[-1]) else None)
+        nav_series = [float(x) for x in prior["total_nav"].astype(float)] + [float(nav_now)]
+    else:
+        base_date = latest
+        base_nav = float(nav_now)
+        bench_base = float(bench_close) if bench_close else None
+        prior_bench = None
+        nav_series = [float(nav_now)]
+    n_rows = len(nav_series)
+    bench_today = (bench_close / prior_bench - 1.0 + BENCH_DIVIDEND_YIELD / 250.0
+                   if bench_close and prior_bench else None)
+    bench_since = (bench_close / bench_base - 1.0 + BENCH_DIVIDEND_YIELD * n_rows / 250.0
+                   if bench_close and bench_base and n_rows > 1 else 0.0)
+    nav_s = pd.Series(nav_series, dtype=float)
+    dd_now = float(nav_s.iloc[-1] / nav_s.cummax().iloc[-1] - 1.0) if len(nav_s) else None
+    dd_max = float((nav_s / nav_s.cummax() - 1.0).min()) if len(nav_s) else None
+
+    # 同池等权（与实盘同宇宙/同策略的回测代理）——主基准（D-124/D-133）
+    ew_today = ew_since = None
+    try:
+        tag = _strategy_artifact_tag(strategy, top_n, rebalance, universe, index_code)
+        ew_path = STORE_DIR / "portfolio_results" / f"ew_{tag}.parquet"
+        if ew_path.exists():
+            ew = pd.read_parquet(ew_path)
+            ew["date"] = pd.to_datetime(ew["date"])
+            ew = ew.set_index("date")["ret"].astype(float).sort_index()
+            if latest in ew.index:
+                ew_today = float(ew.loc[latest])
+            r = ew[(ew.index > base_date) & (ew.index <= latest)]
+            ew_since = float((1.0 + r).prod() - 1.0) if len(r) else 0.0
+    except Exception:  # noqa: BLE001
+        pass
+    ex_today = (day_ret - ew_today) if ew_today is not None else None
+    ex_since = (cum_ret - ew_since) if ew_since is not None else None
+
+    # 日 1σ：策略回测近 250 日收益标准差（代理，不把 live 短样本噪声当信号）
+    sigma_d = None
+    try:
+        tag = _strategy_artifact_tag(strategy, top_n, rebalance, universe, index_code)
+        nav_path = STORE_DIR / "portfolio_results" / f"nav_{tag}.parquet"
+        if nav_path.exists():
+            bt = pd.read_parquet(nav_path)["nav"].astype(float)
+            r = bt.pct_change().dropna().tail(250)
+            if len(r) > 20:
+                sigma_d = float(r.std())
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 出池/非主板持仓：主板策略应只持 00/60；688/300 等为历史遗留（待调仓清理）
+    out_of_pool: list[dict] = []
+    if universe == "mainboard" and len(positions) and "symbol" in positions.columns:
+        for r in positions.itertuples(index=False):
+            sym = str(getattr(r, "symbol", ""))
+            if not sym.startswith(("00", "60")):
+                w = getattr(r, "weight", None)
+                out_of_pool.append({"symbol": sym,
+                                    "weight": (float(w) if w is not None and pd.notna(w) else None)})
+
+    ns, days_to_next, cal_end = _next_rebalance_date(latest, rebalance)
+    next_held = (held_days + days_to_next
+                 if held_days is not None and days_to_next is not None else None)
+    pending_n = 0 if dry_run or pending_after is None else int(len(pending_after))
+    fill_day = None
+    if pending_n:
+        try:
+            fill_day = str(pd.Timestamp(pending_after["fill_date"].iloc[0]).date())
+        except Exception:  # noqa: BLE001
+            fill_day = None
+    deadline = f"{fill_day} 开盘前" if fill_day else ("下一交易日开盘前" if pending_n else None)
+
+    if dry_run:
+        action = "dry-run（仅演练，不落账/不生成订单）"
+        default_action = "不操作"
+    elif not check_ok:
+        action = "处理自检异常" + (f"；另有 {pending_n} 笔待成交需审批" if pending_n else "")
+        default_action = ("先核对账本，不要只看净值；待成交不否决默认开盘执行"
+                          if pending_n else "先核对账本，不要只看净值")
+    elif pending_n:
+        action = f"审批 {pending_n} 笔待成交订单"
+        default_action = "不否决 = 默认下一交易日开盘执行"
+    elif scheduled and not cadence_ok and not bootstrap:
+        action = "无需操作（今日是排程日，但持有不足，按 D-057 顺延）"
+        default_action = "按纪律等待下一排程"
+    elif scheduled:
+        action = "无需操作（今日调仓日，本次未生成订单）"
+        default_action = "不操作"
+    else:
+        action = "无需操作"
+        default_action = "不操作"
+
+    if pending_n:
+        next_action = f"最晚 {deadline}审批；不否决默认开盘执行"
+    elif ns is not None:
+        held_txt = f"；届时持有 {next_held}/{rebalance} 交易日" if next_held is not None else ""
+        skip_txt = "（不足，将顺延）" if (next_held is not None and next_held < rebalance) else ""
+        next_action = f"下一调仓日 {ns.date()}（{days_to_next} 个交易日后{held_txt}）{skip_txt}"
+    elif cal_end is not None:
+        next_action = f"下一调仓日待交易日历更新（当前日历止于 {cal_end.date()}）"
+    else:
+        next_action = "下一调仓日待交易日历更新"
+
+    oop_txt = "无"
+    if out_of_pool:
+        parts = []
+        for o in out_of_pool:
+            w = f"{o['weight']:.2%}" if o["weight"] is not None else "权重?"
+            parts.append(f"{o['symbol']}（{w}）")
+        oop_txt = "、".join(parts) + (f"；待 {ns.date()} 调仓清理" if ns is not None else "")
+    cash_w = (cash / nav_now) if nav_now else None
+    pos_w = (mv / nav_now) if nav_now else None
+    pool_txt = "主板池" if universe == "mainboard" else f"{index_code} 池"
+    noise_txt = ""
+    if sigma_d:
+        noise_txt = (f"；今日 {day_ret:+.2%} 在 1σ 内" if abs(day_ret) <= sigma_d
+                     else f"；今日 {day_ret:+.2%} 超出 1σ")
+        noise_txt += f"（日1σ≈{sigma_d:.2%}，回测近250日代理）"
+
+    if open_items is None:
+        open_items = _load_open_items(today=latest)
+    near_items = [oi for oi in open_items
+                  if oi.get("overdue") or oi.get("days_left") is None
+                  or oi.get("days_left") <= 14][:5]
+    later_n = max(0, len(open_items) - len(near_items))
+    sys_bits = [f"数据截至 {latest.date()}", f"账本自检 {'✓' if check_ok else '✗'}",
+                f"待成交 {pending_n} 笔"]
+    if alert_n:
+        sys_bits.append(f"持仓预警 {alert_n} 只")
+    if reject_n:
+        sys_bits.append(f"今日拒单 {reject_n} 笔")
+    sys_bits.append(f"出池/非主板持仓：{oop_txt}")
+
+    lines = [
+        f"> 影子盘 · 仅研究/审计，不构成投资建议 · 生成 {pd.Timestamp.now():%Y-%m-%d %H:%M}",
+        "", "## 今天做什么",
+        f"- **动作**：{action}",
+        f"- **下一动作**：{next_action}",
+        f"- **默认**：{default_action}",
+    ]
+    if deadline:
+        lines.append(f"- **截止**：{deadline}")
+    lines.append("- **节奏**：" + (
+        f"已持有 {held_days}/{rebalance} 交易日（含成交日）" if held_days is not None else "尚无成交"))
+    lines += ["", "## 系统状态", "- " + "；".join(sys_bits),
+              "", f"## 组合 vs 基准（自成立 {base_date.date()}）",
+              f"- 今日：账户 {day_ret:+.2%} · 同池等权（{pool_txt}，回测代理）{pct(ew_today)} · "
+              f"超额 {pp(ex_today)} · "
+              f"沪深300 全收益近似 {pct(bench_today)}",
+              f"- 自成立：账户 {cum_ret:+.2%} · 同池等权（{pool_txt}，回测代理）{pct(ew_since)} · "
+              f"超额 {pp(ex_since)} · "
+              f"沪深300 全收益近似 {pct(bench_since)}",
+              f"- 仓位 {pos_w:.1%} · 现金 {cash_w:.1%} · 当前回撤 {pct(dd_now)}"
+              f"（自成立最大 {pct(dd_max)}）{noise_txt}" if (cash_w is not None and pos_w is not None)
+              else f"- 当前回撤 {pct(dd_now)}（自成立最大 {pct(dd_max)}）{noise_txt}",
+              "> 口径：同池等权/日1σ 为回测产物代理；沪深300 全收益为 +2%/年近似；"
+              "均非 live 独立基准。"]
+    if near_items:
+        lines += ["", "## 未结事项（open-loop · config/open_items.json）"]
+        for oi in near_items:
+            days = oi.get("days_left")
+            tag = ("逾期" if oi.get("overdue")
+                   else (f"{days}天后" if days is not None else "待定"))
+            lines.append(f"- [{tag}] {oi.get('id')} {oi.get('title')}"
+                         f"（到期 {oi.get('due') or '—'}；{oi.get('status', 'open')}）")
+        if later_n:
+            lines.append(f"- 另有 {later_n} 项更晚到期，见 config/open_items.json")
+    summary = {
+        "label": label, "date": str(latest.date()), "action": action, "next_action": next_action,
+        "default_action": default_action, "deadline": deadline,
+        "pending": pending_n, "next_sched": str(ns.date()) if ns is not None else None,
+        "days_to_next": days_to_next, "held_days": held_days,
+        "held_at_next": next_held, "rebalance": rebalance,
+        "out_of_pool": out_of_pool, "ew_today": ew_today, "ew_since": ew_since,
+        "ew_excess_today": ex_today, "ew_excess_since": ex_since,
+        "sigma_d": sigma_d, "drawdown": dd_now, "base_nav": base_nav,
+        "cash_w": cash_w, "pos_w": pos_w, "pool_txt": pool_txt,
+        "base_date": str(base_date.date()),
+        "alert_n": alert_n, "reject_n": reject_n,
+        "open_items": near_items, "open_items_later": later_n,
+    }
+    return {"markdown": lines, "summary": summary}
+
+
 def _daily_report(latest: pd.Timestamp, label: str, cash: float, mv: float,
                   nav_now: float, bench_close: float, positions: pd.DataFrame,
                   pos_rows: list[dict], fill_results: list[dict],
@@ -801,7 +1094,10 @@ def _daily_report(latest: pd.Timestamp, label: str, cash: float, mv: float,
                   check_lines: list[str], held_days: int | None, rebalance: int,
                   scheduled: bool, cadence_ok: bool, bootstrap: bool,
                   dry_run: bool, day_pnl: float, day_ret: float,
-                  cum_ret: float) -> tuple:
+                  cum_ret: float, snap_now: pd.DataFrame | None = None,
+                  check_ok: bool = True, strategy: str = "corrected",
+                  top_n: int = 50, index_code: str = "000300",
+                  universe: str = "mainboard") -> tuple:
     """组装日报文本与推送水位（重复运行/周末重跑去重、发送失败标记）。"""
     report_dir = STORE_DIR / "reports" / label
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -811,7 +1107,18 @@ def _daily_report(latest: pd.Timestamp, label: str, cash: float, mv: float,
         down = int((positions["pct_chg"] < 0).sum())
         flat = int((positions["pct_chg"].isna() | (positions["pct_chg"] == 0)).sum())
         chg_txt = f"涨 {up} / 跌 {down} / 平 {flat}"
-    lines = [f"# 影子盘日报[{label}] {latest.date()}", "", "## 账户",
+    alert_n = sum(1 for r in pos_rows
+                  if r.get("dd_peak") is not None and r["dd_peak"] <= -0.10)
+    reject_n = sum(1 for r in fill_results if str(r.get("status", "")).startswith("rejected"))
+    brief = _decision_brief(
+        latest, label=label, strategy=strategy, top_n=top_n, rebalance=rebalance,
+        index_code=index_code, universe=universe, cash=cash, mv=mv, nav_now=nav_now,
+        bench_close=bench_close, positions=positions, pending_after=pending_after,
+        held_days=held_days, scheduled=scheduled, cadence_ok=cadence_ok,
+        bootstrap=bootstrap, dry_run=dry_run, day_ret=day_ret, cum_ret=cum_ret,
+        snap_now=snap_now, check_ok=check_ok, alert_n=alert_n, reject_n=reject_n)
+    lines = [f"# 影子盘日报[{label}] {latest.date()}", ""] + brief["markdown"] + [
+             "", "## 账户",
              f"- 现金: {cash:,.2f}",
              f"- 持仓市值: {mv:,.2f}",
              f"- 总净值: {nav_now:,.2f}",
@@ -860,9 +1167,22 @@ def _daily_report(latest: pd.Timestamp, label: str, cash: float, mv: float,
     else:
         lines.append("- 无")
 
+    # D-127：调仓日提醒——此前仅在邮件里列出 pending 明细、标题无任何标记，
+    # 用户会错过「当晚审批、次日开盘执行」的窗口（实际换手日＝无提醒）。
+    reb_today = scheduled and cadence_ok
+    if reb_today and not dry_run:
+        if len(pending_after):
+            fill_day = pd.Timestamp(pending_after["fill_date"].iloc[0]).date()
+            lines += ["", f"> 📋 今日调仓日：{len(pending_after)} 笔待成交订单"
+                          f"（成交日 {fill_day} 开盘）。请到控制台「调仓审批」确认；"
+                          "不否决默认按开盘价执行。"]
+        else:
+            lines += ["", "> 📋 今日调仓日：本次未生成待成交订单"
+                          "（目标权重与当前持仓一致、被约束条件挡住，或下一交易日无法确定）。"]
+
     # D-057：今天是全局调仓日、但账户持有天数不够 → 明确写进日报，避免看起来"该调没调"
     if scheduled and not cadence_ok and not bootstrap:
-        lines += ["", f"> 调仓节奏：距上次成交 {held_days} 个交易日 < {rebalance} 天，"
+        lines += ["", f"> 调仓节奏：已持有 {held_days} 个交易日（含成交日）< {rebalance} 天，"
                       f"按账户自己的持有周期，本次不调仓（D-057）"]
 
     # D-053 防线：账本自检四行（负现金/股数翻倍/权重超100%/滞留 pending），
@@ -902,7 +1222,7 @@ def _daily_report(latest: pd.Timestamp, label: str, cash: float, mv: float,
     send_fail_marker = report_path.with_name(report_path.name + ".send_failed")
     if not dry_run:
         report_path.write_text(report, encoding="utf-8")
-    return report, report_path, already_reported, send_fail_marker
+    return report, report_path, already_reported, send_fail_marker, brief["summary"]
 
 
 # ---------------------------------------------------------------- 主流程（编排）
@@ -913,11 +1233,13 @@ def run_pipeline(index_code: str = "000300", top_n: int = 50,
                  db_path=None, label: str = "large",
                  max_positions: int | None = None,
                  strategy: str = "corrected",
+                 universe: str = "csi300",
                  _panel: pd.DataFrame | None = None) -> dict:
     store = ParquetStore()
     panel = (_panel if _panel is not None
              else _load_panel(store, index_code,
-                              with_dividend=(strategy == "dividend")))
+                              with_dividend=(strategy == "dividend"),
+                              universe_name=universe))
     latest = pd.Timestamp(panel["date"].max())
     W = _strategy_weights(panel, strategy, top_n, rebalance)
 
@@ -936,9 +1258,9 @@ def run_pipeline(index_code: str = "000300", top_n: int = 50,
     # 4) 下单（调仓日或首次建仓；已有 pending 时不再重复下单）
     bootstrap, held_days, cadence_ok, scheduled, rebalance_day = \
         _rebalance_decision(led, panel, W, latest, rebalance, snap_now.empty)
-    _submit_orders(store, led, panel, W, latest, rebalance_day,
-                   bootstrap, dry_run, new_shares, prices_close,
-                   cash, nav_now, max_single, max_positions)
+    submitted = _submit_orders(store, led, panel, W, latest, rebalance_day,
+                               bootstrap, dry_run, new_shares, prices_close,
+                               cash, nav_now, max_single, max_positions)
 
     # 5) 持仓表（最新收盘价） + 快照 + 日报
     positions, pos_rows = _build_positions(store, led, latest, new_shares,
@@ -958,11 +1280,12 @@ def run_pipeline(index_code: str = "000300", top_n: int = 50,
     day_ret = (nav_now / prev_nav - 1.0) if prev_nav else 0.0
     base_nav = float(snap_now["total_nav"].iloc[0]) if not snap_now.empty else nav_now
     cum_ret = (nav_now / base_nav - 1.0) if base_nav else 0.0
-    report, report_path, already_reported, send_fail_marker = _daily_report(
+    report, report_path, already_reported, send_fail_marker, brief = _daily_report(
         latest, label, cash, mv, nav_now, bench_close, positions, pos_rows,
         fill_results, pending_after, cum_cost, check_lines, held_days,
         rebalance, scheduled, cadence_ok, bootstrap, dry_run,
-        day_pnl, day_ret, cum_ret)
+        day_pnl, day_ret, cum_ret, snap_now=snap_now, check_ok=check_ok,
+        strategy=strategy, top_n=top_n, index_code=index_code, universe=universe)
 
     print(report)
     if not dry_run:
@@ -977,8 +1300,17 @@ def run_pipeline(index_code: str = "000300", top_n: int = 50,
                 if is_configured():
                     # D-059：自检失败时邮件标题必须带警示——收件人不开电脑也知道要处理
                     subj = f"影子盘日报[{label}] {latest.date()}"
+                    # D-127/D-134：主题直接表达动作——换手/审批/无需操作/自检异常
+                    pending_now = 0 if dry_run else len(pending_after)
+                    if pending_now:
+                        subj = (("【调仓日】" if (rebalance_day and not dry_run) else "")
+                                + f"[需审批] {subj}")
+                    elif rebalance_day and not dry_run:
+                        subj = f"【调仓日】[无需操作] {subj}"
+                    else:
+                        subj = f"[无需操作] {subj}"
                     if not check_ok:
-                        subj = f"⚠️自检异常 {subj}"
+                        subj = f"⚠️[自检异常] {subj}"
                     sent = send_report(subj, report)
                     if sent:
                         send_fail_marker.unlink(missing_ok=True)
@@ -998,11 +1330,16 @@ def run_pipeline(index_code: str = "000300", top_n: int = 50,
           f"待成交 {len(pending_after) if not dry_run else 0} 笔，净值 {nav_now:,.2f}）")
     return {"date": str(latest.date()), "nav": nav_now, "fills": fill_results,
             "pending": len(pending_after) if not dry_run else 0,
+            "scheduled": bool(scheduled), "cadence_ok": bool(cadence_ok),
+            "rebalance_day": bool(rebalance_day and not dry_run),
+            "orders_submitted": (len(submitted)
+                                 if submitted is not None and not dry_run else 0),
+            "held_days": held_days,
             "report": str(report_path), "report_text": report,
             "new_report": not already_reported,
             "emailed": bool(push and not already_reported),
             "self_check_ok": check_ok,
-            "day_ret": day_ret, "cum_ret": cum_ret}
+            "day_ret": day_ret, "cum_ret": cum_ret, "brief": brief}
 
 
 def _cum_cost(led) -> float:
@@ -1017,13 +1354,48 @@ def _cum_cost(led) -> float:
         return 0.0
 
 
-def combine_reports(day: str, parts: list[dict]) -> str:
-    """把多账户日报合并为一封邮件正文（D-030）。
+def combine_reports(day: str, parts: list[dict], compact: bool = True) -> str:  # noqa: C901, PLR0912
+    """把多账户日报合并为一封邮件正文（D-030/D-137）。
 
     parts: [{"title": 账户标题, "text": 单账户日报全文,
-             "nav": 净值, "day_ret": 当日收益率, "cum_ret": 累计收益率}, ...]
+             "nav": 净值, "day_ret": 当日收益率, "cum_ret": 累计收益率,
+             "brief": _decision_brief()["summary"]（可选）}, ...]
+
+    D-137：默认 compact=True——邮件只保留动作/账户速览/组合摘要/未结事项/明细链接，
+    完整持仓/成交/自检/预警留在单账户报告文件与控制台；没有 brief 的旧调用回退全文。
     """
-    lines = [f"# QuantDex 影子盘日报 {day}", "", "## 账户速览", ""]
+    def pct(v) -> str:
+        return "—" if v is None or pd.isna(v) else f"{v:+.2%}"
+
+    def pp(v) -> str:
+        return "—" if v is None or pd.isna(v) else f"{v * 100:+.2f}pp"
+
+    lines = [f"# QuantDex 影子盘日报 {day}", ""]
+    brief_parts = [(p.get("title", ""), p.get("brief")) for p in parts if p.get("brief")]
+    if brief_parts:
+        lines += ["## 今日动作", ""]
+        for title, b in brief_parts:
+            bits = [f"**{title}**：{b.get('action', '—')}"]
+            if b.get("deadline"):
+                bits.append(f"截止 {b['deadline']}")
+            if b.get("next_action"):
+                bits.append(b["next_action"])
+            if b.get("default_action"):
+                bits.append(f"默认：{b['default_action']}")
+            if b.get("out_of_pool"):
+                oop = "、".join(
+                    f"{o.get('symbol')}（{o['weight']:.2%}）" if o.get("weight") is not None
+                    else str(o.get("symbol")) for o in b["out_of_pool"])
+                bits.append(f"出池待清理：{oop}")
+            if not compact and b.get("open_items"):
+                oi = "；".join(f"{o.get('id')} {o.get('title')}"
+                               for o in b["open_items"][:2])
+                if len(b["open_items"]) > 2:
+                    oi += " 等"
+                bits.append(f"未结：{oi}")
+            lines.append("- " + "；".join(bits))
+        lines.append("")
+    lines += ["## 账户速览", ""]
     for p in parts:
         if p.get("nav") is None:
             lines.append(f"- **{p['title']}**（暂无数据）")
@@ -1032,6 +1404,66 @@ def combine_reports(day: str, parts: list[dict]) -> str:
                          f"（今日 {p.get('day_ret') or 0.0:+.2%}"
                          f" / 累计 {p.get('cum_ret') or 0.0:+.2%}）")
     lines.append("")
+
+    if compact:
+        for p in parts:
+            b = p.get("brief")
+            if not b:
+                # 旧调用/失败账户：回退全文，保证信息不丢
+                lines.append(f"{'=' * 16} {p['title']} {'=' * 16}")
+                lines.append(p["text"].split("\n", 1)[-1].lstrip("\n"))
+                lines.append("")
+                continue
+            lines += [f"### {p['title']}", ""]
+            top = []
+            if p.get("nav") is not None:
+                top += [f"净值 {p['nav']:,.2f}", f"今日 {p.get('day_ret') or 0.0:+.2%}",
+                        f"累计 {p.get('cum_ret') or 0.0:+.2%}"]
+            if b.get("pos_w") is not None:
+                top.append(f"仓位 {b['pos_w']:.1%}")
+            if b.get("cash_w") is not None:
+                top.append(f"现金 {b['cash_w']:.1%}")
+            if top:
+                lines.append("- " + " · ".join(top))
+            if b.get("ew_today") is not None or b.get("ew_since") is not None:
+                lines.append(
+                    f"- 同池等权（{b.get('pool_txt', '同池')}，回测代理）："
+                    f"今日 {pct(b.get('ew_today'))} / 自成立 {pct(b.get('ew_since'))}；"
+                    f"超额 {pp(b.get('ew_excess_today'))} / {pp(b.get('ew_excess_since'))}")
+            risk = []
+            if b.get("sigma_d"):
+                risk.append(f"日1σ≈{b['sigma_d']:.2%}")
+            if b.get("drawdown") is not None:
+                risk.append(f"当前回撤 {pct(b.get('drawdown'))}")
+            if b.get("out_of_pool"):
+                risk.append("出池 " + "、".join(
+                    f"{o.get('symbol')}（{o['weight']:.2%}）" if o.get("weight") is not None
+                    else str(o.get("symbol")) for o in b["out_of_pool"]))
+            if risk:
+                lines.append("- " + " · ".join(risk))
+            label = b.get("label") or p.get("label") or p["title"]
+            date = b.get("date") or day
+            lines.append(f"- 完整持仓/成交/自检/预警明细：控制台「报告」或 "
+                         f"`data/store/reports/{label}/{date}.md`")
+            lines.append("")
+        # 未结事项：跨账户去重后只列一次
+        seen: dict[str, dict] = {}
+        for _, b in brief_parts:
+            for oi in b.get("open_items") or []:
+                seen.setdefault(str(oi.get("id")), oi)
+        if seen:
+            lines += ["## 未结事项（open-loop）", ""]
+            for oi in list(seen.values())[:6]:
+                days = oi.get("days_left")
+                tag = ("逾期" if oi.get("overdue")
+                       else (f"{days}天后" if days is not None else "待定"))
+                lines.append(f"- [{tag}] {oi.get('id')} {oi.get('title')}"
+                             f"（到期 {oi.get('due') or '—'}）")
+            lines.append("")
+        lines += ["> 本邮件为 Decision Brief 摘要（D-137）；完整明细见报告/控制台；"
+                  "同池等权与 1σ 为回测代理，不构成投资建议。"]
+        return "\n".join(lines)
+
     for p in parts:
         lines.append(f"{'=' * 16} {p['title']} {'=' * 16}")
         # 去掉单账户报告的首行标题（避免与合并标题重复）

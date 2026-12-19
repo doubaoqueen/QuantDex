@@ -1,4 +1,4 @@
-﻿"""
+"""
 多因子合成策略：截面打分 -> 定期调仓的 Top-N 等权目标权重矩阵。
 
 约定（与 src/backtest/portfolio.py 配套）：
@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
 # 各策略的因子与方向（唯一来源：策略函数与"建仓快照"共用）
@@ -21,6 +20,17 @@ STRATEGY_FACTORS: dict[str, list[tuple[str, int]]] = {
     # 尚无账户使用——WF 验证通过并由用户拍板后才会接入注册表）
     "corrected_2f": [("turnover_20", -1), ("vol_20", -1)],
 }
+
+
+def rebalance_dates(dates, rebalance_days: int = 20) -> pd.DatetimeIndex:
+    """调仓排程网格：从面板首个交易日算起，每 rebalance_days 个交易日一次。
+
+    D-127：此前控制台另起一套「全日历/单只股票首日」网格，与流水线 W 的
+    `dates[::20]` 不同锚（2015 vs 2018），曾把 2026-12-28 算成 12-10 甚至消失。
+    所有调仓日计算统一走这里，保证显示与执行同源。
+    """
+    ds = pd.DatetimeIndex(pd.to_datetime(dates)).dropna().unique().sort_values()
+    return ds[::max(1, int(rebalance_days))]
 
 
 def snapshot_weights(
@@ -70,8 +80,7 @@ def composite_topn(
         score = r if score is None else score + r
     p["score"] = score / len(factors)
 
-    dates = np.sort(p["date"].unique())
-    reb_dates = dates[::max(1, rebalance_days)]
+    reb_dates = rebalance_dates(p["date"], rebalance_days)
     rows: dict = {}
     for d in reb_dates:
         day = p[p["date"] == d].nlargest(top_n, "score")
@@ -156,8 +165,7 @@ def topk_dropout_topn(
     输出 W 矩阵（index=调仓日，1/len(held) 等权），供组合引擎 T+1 执行。
     """
     score_piv = _daily_score(panel, factors)
-    dates = np.sort(score_piv.index.unique())
-    reb_dates = dates[::max(1, rebalance_days)]
+    reb_dates = rebalance_dates(score_piv.index, rebalance_days)
     held: list = []
     rows: dict = {}
     for d in reb_dates:
@@ -199,8 +207,7 @@ def momentum_lowvol_topn(
     p = panel[["date", "symbol", momentum, lowvol]].dropna().copy()
     p["score"] = 0.5 * p[momentum] + 0.5 * (1.0 - p[lowvol])
 
-    dates = np.sort(p["date"].unique())
-    reb_dates = dates[::max(1, rebalance_days)]
+    reb_dates = rebalance_dates(p["date"], rebalance_days)
     rows: dict = {}
     for d in reb_dates:
         day = p[p["date"] == d].nlargest(top_n, "score")

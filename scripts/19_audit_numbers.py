@@ -20,10 +20,10 @@ from config import STORE_DIR
 from src.live.ledger import Ledger
 
 SLIP = 0.0005
-from src.strategies.registry import enabled_accounts
+from src.strategies.registry import all_accounts
 
-# R3-29：审计覆盖全部注册表账户（div/topk 不再漏审）
-ACCOUNTS = {k: STORE_DIR / "sim" / c["ledger"] for k, c in enabled_accounts().items()}
+# R3-29：审计覆盖全部注册表账户；D-128 起含归档账户（历史账本完整性继续受检）
+ACCOUNTS = {k: STORE_DIR / "sim" / c["ledger"] for k, c in all_accounts().items()}
 results = []
 
 

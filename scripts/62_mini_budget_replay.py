@@ -49,7 +49,15 @@ def main() -> None:
     strategy = sys.argv[1] if len(sys.argv) > 1 else "corrected"
     if strategy not in SUFFIX:
         raise SystemExit(f"未知策略名 {strategy!r}（合法：{list(SUFFIX)}）——拒绝静默 fallback")
-    tag = f"000300_top50_reb20{SUFFIX[strategy]}"
+    # D-124：支持无门槛主板池产物（05 --universe mainboard 写的 _mb 权重）
+    universe_name = "csi300"
+    if "--universe" in sys.argv:
+        i = sys.argv.index("--universe")
+        universe_name = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+    if universe_name not in ("csi300", "mainboard"):
+        raise SystemExit(f"未知 --universe {universe_name!r}（合法：csi300 / mainboard）")
+    uni_suffix = "_mb" if universe_name == "mainboard" else ""
+    tag = f"000300_top50_reb20{SUFFIX[strategy]}{uni_suffix}"
     W = pd.read_parquet(STORE_DIR / "portfolio_results" / f"weights_{tag}.parquet")
     W.index = pd.to_datetime(W.index)
     nav_ref_file = pd.read_parquet(STORE_DIR / "portfolio_results" / f"nav_{tag}.parquet")
@@ -101,7 +109,7 @@ def main() -> None:
         print(f"   预算 {cap:>9,} 完成", flush=True)
 
     df = pd.DataFrame(rows)
-    out = STORE_DIR / "research_results" / f"mini_budget_replay{SUFFIX[strategy]}.parquet"
+    out = STORE_DIR / "research_results" / f"mini_budget_replay{SUFFIX[strategy]}{uni_suffix}.parquet"
     df.to_parquet(out, index=False)
 
     full = df[df["segment"] == "全样本 2018-2026"].set_index("budget")

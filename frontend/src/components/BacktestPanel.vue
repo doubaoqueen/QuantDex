@@ -1,21 +1,30 @@
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, inject, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import * as echarts from 'echarts'
 import { api, fmt } from '../api.js'
 
 const props = defineProps({ account: String })
+// D-121：走势图接入 App 全局刷新心跳（15s 一跳 + 顶栏「刷新」手动触发），
+// 不再自设 60s 慢轮询。此前两处走势图各自为政：点「刷新」页面其余数据全动、
+// 图表纹丝不动（慢定时器最长要等 60s）——这就是"走势图不实时更新"的直接根因。
+const refreshTick = inject('refreshTick', null)
 const data = ref(null)
 const elMain = ref(null)
 let chart = null
-let timer = null
+let seq = 0                      // 请求序号：切账户/连点刷新并发时，旧响应迟到即弃（竞态守卫）
+let lastSig = ''                 // 数据指纹：没变化就不重设图表（悬停 tooltip 不闪、缩放窗口不动）
 const onResize = () => chart?.resize()
 
 async function load() {
+  const my = ++seq
+  let d
   try {
-    data.value = await api.get(`/api/backtest?account=${props.account}`)
+    d = await api.get(`/api/backtest?account=${props.account}`)
   } catch (e) {
-    data.value = { error: String(e) }
+    d = { error: String(e) }
   }
+  if (my !== seq) return                               // 已有更新请求：本次作废
+  data.value = d
   await nextTick()
   if (data.value && data.value.error) {
     setTimeout(load, 5000)      // 接口出错（多为瞬时故障）：稍后自动重试
@@ -24,18 +33,52 @@ async function load() {
   render()
 }
 
+function sig(d) {
+  const c = d && d.cmp
+  if (!c) return 'empty'
+  return [d.strategy || '', c.start, c.end, c.dates.length,
+          c.dates[0], c.dates[c.dates.length - 1],
+          c.walk[c.walk.length - 1], c.fixed[c.fixed.length - 1]].join('|')
+}
+
 function option(c) {
   return {
     backgroundColor: 'transparent',
     tooltip: { trigger: 'axis', backgroundColor: 'rgba(255,255,255,.96)', borderColor: '#e2e8f0',
                textStyle: { color: '#334155', fontSize: 12 } },
     legend: { data: ['固定 Top50/20', 'walk-forward（每年重选 N）', '沪深300'],
-              top: 0, textStyle: { fontSize: 11, color: '#64748b' } },
-    grid: { left: 52, right: 14, top: 28, bottom: 22 },
+              left: 0, top: 0, textStyle: { fontSize: 11, color: '#64748b' } },
+    // D-121 放大功能：全图 1900+ 个交易日挤在一起，首/尾两段只有几个像素宽，
+    // 鼠标根本对不准、也看不清。三套缩放入口（对触屏/鼠标都友好）：
+    //   ① 右上工具「框选放大」：图上拖一个矩形 → 精确放大选中的时间段（含"还原"一步回全程）；
+    //   ② 滚轮缩放 + 图内按住拖拽平移（dataZoom inside）；
+    //   ③ 底部区间滑杆：两个手柄直接拖到开头/结尾（还带数据缩略图）。
+    // 另：双击图表任意处 = 还原全程视图。
+    toolbox: {
+      right: 0, top: 0, itemSize: 14,
+      iconStyle: { borderColor: '#94a3b8' },
+      emphasis: { iconStyle: { borderColor: '#2563eb' } },
+      feature: {
+        dataZoom: { yAxisIndex: 'none', title: { zoom: '框选放大', back: '还原缩放' } },
+        restore: { title: '还原' }
+      }
+    },
+    grid: { left: 52, right: 14, top: 34, bottom: 48 },
     xAxis: { type: 'category', data: c.dates,
-             axisLabel: { fontSize: 9.5, color: '#94a3b8', interval: Math.ceil(c.dates.length / 8) } },
+             // interval 用 auto：缩放后 ECharts 按可见宽度重算标签密度（原先是固定稀疏间隔）
+             axisLabel: { fontSize: 9.5, color: '#94a3b8', interval: 'auto' } },
     yAxis: { scale: true, axisLabel: { fontSize: 10, color: '#94a3b8' },
              splitLine: { lineStyle: { color: '#eef2f7' } } },
+    dataZoom: [
+      { type: 'inside', zoomOnMouseWheel: true, moveOnMouseMove: true },
+      { type: 'slider', height: 16, bottom: 8,
+        borderColor: '#e2e8f0', fillerColor: 'rgba(37,99,235,0.12)',
+        handleStyle: { color: '#fff', borderColor: '#64748b' },
+        moveHandleStyle: { color: '#cbd5e1' },
+        textStyle: { fontSize: 9.5, color: '#94a3b8' },
+        dataBackground: { lineStyle: { color: '#cbd5e1' },
+                          areaStyle: { color: 'rgba(148,163,184,0.12)' } } }
+    ],
     series: [
       { name: '固定 Top50/20', type: 'line', data: c.fixed, showSymbol: false,
         lineStyle: { width: 1.5 }, itemStyle: { color: '#dc2626' } },
@@ -47,15 +90,39 @@ function option(c) {
   }
 }
 
+// 抄下用户当前的缩放窗口（百分比口径）。数据追加时窗口按比例跟随——
+// 盯着"末尾"看的话新数据进来仍贴着尾部，正是盯盘想要的语义。
+function zoomState() {
+  if (!chart) return null
+  try {
+    const dz = chart.getOption()?.dataZoom
+    const z = dz && dz[0]
+    if (z && (z.start != null || z.end != null)) return { start: z.start, end: z.end }
+  } catch { /* ignore */ }
+  return null
+}
+
+function resetZoom() {
+  chart?.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
+}
+
 function mount() {
   const c = data.value?.cmp
   if (!c) return
   const dom = elMain.value
   if (!dom) { setTimeout(mount, 60); return }          // 容器还没挂上
   try {
+    // 15s 心跳下每次刷新都整图重设（notMerge）——先把用户当前缩放窗口抄下来再还回去，
+    // 否则盯着尾部看时一刷新就被拽回全程视图，放大功能等于每 15 秒失灵一次。
+    const keep = chart && chart.getDom() === dom ? zoomState() : null
     if (chart && chart.getDom() !== dom) { chart.dispose(); chart = null }
-    if (!chart) chart = echarts.init(dom, null, { renderer: 'canvas', height: 300 })
-    chart.setOption(option(c), true)
+    if (!chart) {
+      chart = echarts.init(dom, null, { renderer: 'canvas', height: 300 })
+      chart.getZr().on('dblclick', resetZoom)          // 双击图表：一步还原全程
+    }
+    const opt = option(c)
+    if (keep) for (const dz of opt.dataZoom) Object.assign(dz, keep)
+    chart.setOption(opt, true)
     requestAnimationFrame(() => {
       try { chart.resize({ height: 300 }) } catch { /* ignore */ }
     })
@@ -66,6 +133,8 @@ function mount() {
 
 function render() {
   if (!data.value || data.value.error) return
+  if (chart && sig(data.value) === lastSig) return     // 数据没变：不重设图表
+  lastSig = sig(data.value)
   mount()
 }
 
@@ -73,12 +142,11 @@ const nText = (n) => (Array.isArray(n) ? `${n[0]} 只 / ${n[1]} 日调仓` : '�
 
 onMounted(() => {
   load()
-  timer = setInterval(load, 60000)
   window.addEventListener('resize', onResize)
 })
 watch(() => props.account, load)
+if (refreshTick) watch(refreshTick, load)              // 全局心跳：15s 自动 + 「刷新」手动
 onUnmounted(() => {
-  clearInterval(timer)
   window.removeEventListener('resize', onResize)
   chart?.dispose()
 })
@@ -97,6 +165,10 @@ onUnmounted(() => {
 
     <div v-if="data && !data.error && data.cmp" class="space-y-3">
       <div ref="elMain" class="h-[300px] w-full"></div>
+      <div class="-mt-2 text-[10.5px] text-slate-400">
+        放大：滚轮缩放 / 图内拖拽平移 / 右上工具<b>框选</b>某段放大 · 底部滑杆拖到首尾 · 双击还原全程
+        <span class="live-dot">●</span> 每 15 秒随全局心跳自动更新
+      </div>
 
       <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div class="rounded-lg border border-rose-100 bg-rose-50/40 p-2.5">

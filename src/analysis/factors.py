@@ -460,6 +460,10 @@ def factor_snapshot_wide(symbols, store: ParquetStore | None = None,
     d = dpanel.dropna(subset=["date", "dividend"]).copy()
     d["symbol"] = d["symbol"].astype(str)
     for sym, g in d.groupby("symbol"):
+        # D-139：分红补全后，分红表可能包含"当前快照无行情/已退市"的标的（如 601091）；
+        # 它们不在 snap.index 中，不能直接 snap.at[sym]（原实现会 KeyError 拖垮全池快照）。
+        if sym not in snap.index:
+            continue
         end = last_dates.get(sym) if last_dates is not None else None
         if end is None or pd.isna(end):
             continue
@@ -479,7 +483,7 @@ def factor_snapshot_wide(symbols, store: ParquetStore | None = None,
     return snap
 
 
-def _save_snapshot_cache(snap: pd.DataFrame, as_of) -> None:
+def _save_snapshot_cache(snap: pd.DataFrame, as_of, cache_key: str = "") -> None:
     """快照落盘缓存（附 as_of 常量列——parquet 不保留 attrs，落盘只认列）。
 
     D-085：改为临时文件 + os.replace 原子替换。此前直写目标文件，而 Web 面板与
@@ -495,6 +499,8 @@ def _save_snapshot_cache(snap: pd.DataFrame, as_of) -> None:
         SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
         out = snap.reset_index()
         out["as_of"] = pd.Timestamp(as_of)
+        out["cache_key"] = str(cache_key)   # D-125：池子标识，防 csi300/mainboard 串用
+
         out.attrs = {}   # pandas 3 会把 attrs JSON 序列化进 parquet 元数据，Timestamp/Series 直接炸
         tmp = SNAPSHOT_PATH.with_name(SNAPSHOT_PATH.name + ".tmp")
         try:
@@ -511,7 +517,7 @@ def _save_snapshot_cache(snap: pd.DataFrame, as_of) -> None:
         pass
 
 
-def _load_snapshot_cache(latest) -> pd.DataFrame | None:
+def _load_snapshot_cache(latest, cache_key: str = "") -> pd.DataFrame | None:
     """读缓存：as_of == 最新交易日才有效（PIT 并集与行情同一日更链更新，日内不漂移；
     盘中单独补成分等罕见情形下一晚自愈，或调用方 force=True）。"""
     if latest is None:
@@ -520,7 +526,12 @@ def _load_snapshot_cache(latest) -> pd.DataFrame | None:
         cached = pd.read_parquet(SNAPSHOT_PATH)
         if pd.to_datetime(cached["as_of"].iloc[0]) != pd.Timestamp(latest):
             return None
-        cached = cached.drop(columns=["as_of"])
+        got_key = (str(cached["cache_key"].iloc[0])
+                   if "cache_key" in cached.columns else "")
+        if got_key != str(cache_key):
+            return None                     # 池子不同：旧缓存作废（D-125）
+        cached = cached.drop(columns=[c for c in ("as_of", "cache_key")
+                                      if c in cached.columns])
         cached["symbol"] = cached["symbol"].astype(str)
         snap = cached.set_index("symbol")
         snap.attrs["as_of"] = pd.Timestamp(latest)
@@ -530,7 +541,8 @@ def _load_snapshot_cache(latest) -> pd.DataFrame | None:
 
 
 def get_factor_snapshot(symbols, store: ParquetStore | None = None,
-                        force: bool = False, latest=None) -> pd.DataFrame:
+                        force: bool = False, latest=None,
+                        cache_key: str = "") -> pd.DataFrame:
     """带缓存的快照入口（Web 与日更预计算共用）。
 
     latest=None 时从 000300 指数日线解析最新交易日（与 candidates 展示日期同源）；
@@ -544,11 +556,11 @@ def get_factor_snapshot(symbols, store: ParquetStore | None = None,
         except Exception:  # noqa: BLE001
             latest = None
     if not force:
-        cached = _load_snapshot_cache(latest)
+        cached = _load_snapshot_cache(latest, cache_key=cache_key)
         if cached is not None:
             return cached
     snap = factor_snapshot_wide(symbols, store=store)
     if latest is not None:
         snap.attrs["as_of"] = pd.Timestamp(latest)
-    _save_snapshot_cache(snap, latest)
+    _save_snapshot_cache(snap, latest, cache_key=cache_key)
     return snap

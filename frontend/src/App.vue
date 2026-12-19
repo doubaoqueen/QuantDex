@@ -8,6 +8,7 @@ import PreflightCheck from './components/PreflightCheck.vue'
 import KlineModal from './components/KlineModal.vue'
 import NavChart from './components/NavChart.vue'
 import BacktestPanel from './components/BacktestPanel.vue'
+import UniverseCompare from './components/UniverseCompare.vue'
 import PositionsTable from './components/PositionsTable.vue'
 import CandidatesPanel from './components/CandidatesPanel.vue'
 import FactorPanel from './components/FactorPanel.vue'
@@ -21,21 +22,18 @@ import TodayBrief from './components/TodayBrief.vue'
 import OpsTable from './components/OpsTable.vue'
 import JobLog from './components/JobLog.vue'
 
-const accounts = [
-  { key: 'large', label: '大账户（100万）', strategy: '现行版 · 低换手+低波+反转' },
-  { key: 'small', label: '小账户（2000元 · 执行验证）', strategy: '现行版 · 低换手+低波+反转' },
-  { key: 'div', label: '红利账户（100万）', strategy: '红利版 · +股息率' },
-  { key: 'topk', label: '换手账户（100万）', strategy: 'TopkDropout · 换手上界' }
-]
+// D-128：账户列表唯一来源 = 后端 registry（经 /api/strategies 下发），
+// 不再在页面里硬编码——否则每砍一个账户都要改前端，且容易和后端漂移。
+const accounts = ref([])
 // 按策略分组：同策略可有多个账户（下拉分组展示）
-const strategyGroups = (() => {
+const strategyGroups = computed(() => {
   const seen = new Map()
-  for (const a of accounts) {
+  for (const a of accounts.value) {
     if (!seen.has(a.strategy)) seen.set(a.strategy, [])
     seen.get(a.strategy).push(a)
   }
   return [...seen.entries()].map(([name, accs]) => ({ name, accs }))
-})()
+})
 const view = ref('console')   // console | school | research（与 location.hash 同步）
 // 量化学院此前是"死胡同"视图——唯一退出方式是 F5。现在：SchoolView 内 ← 返回按钮/Esc，
 // 且 hash 记忆视图，#school 可直接深链接（2026-11-13）
@@ -63,6 +61,11 @@ function say(msg) {
 }
 provide('toast', say)
 provide('account', account)
+// D-121 全局刷新心跳：loadAll 每被触发一次（15s 定时器或顶栏「刷新」按钮）就 +1。
+// 自轮询面板（净值曲线/回测走势图）watch 它即可与全页同拍刷新——此前两图各持
+// 30s/60s 慢定时器、与全局刷新完全脱钩，点「刷新」后图表纹丝不动（走势图"不实时"根因）。
+const refreshTick = ref(0)
+provide('refreshTick', refreshTick)
 
 // 全局「点标的 → K 线弹窗」（2026-11-14）：任何面板 inject('kline').open(symbol, ctx?) 即可，
 // ctx 为持仓行上下文（可选）。弹窗挂载在根组件、Teleport 到 body，SchoolView 之上也能弹出。
@@ -73,7 +76,7 @@ provide('kline', {
   },
 })
 
-// 日历点选（D-103）：点某交易日 → 弹出该日四账户全景（净值/持仓/成交/日报）
+// 日历点选（D-103）：点某交易日 → 弹出该日全部账户全景（净值/持仓/成交/日报）
 const dayReq = ref(null)
 
 // D-114 方案 A：控制台二级子页（总览/持仓/策略/复盘），默认总览。
@@ -158,17 +161,35 @@ async function loadAccountScoped() {
 }
 
 async function loadCommon() {
+  const accs = accounts.value
+  if (!accs.length) return
   const [rg, fr, ...ovs] = await Promise.all([
     api.get('/api/regime').catch(() => null),
     api.get('/api/freshness').catch(() => null),
-    ...accounts.map(a => api.get(`/api/overview?account=${a.key}`).catch(() => null))
+    ...accs.map(a => api.get(`/api/overview?account=${a.key}`).catch(() => null))
   ])
   regime.value = rg
   freshness.value = fr
-  overviews.value = Object.fromEntries(accounts.map((a, i) => [a.key, ovs[i]]))
+  overviews.value = Object.fromEntries(accs.map((a, i) => [a.key, ovs[i]]))
+}
+
+async function ensureAccounts() {
+  if (accounts.value.length) return
+  try {
+    const r = await api.get('/api/strategies')
+    accounts.value = (r.accounts || []).map(a => ({
+      key: a.key, label: a.label, strategy: a.strategy || ''
+    }))
+    const preferred = r.default || accounts.value[0]?.key
+    if (preferred && !accounts.value.some(a => a.key === account.value)) {
+      account.value = preferred
+    }
+  } catch { /* 接口失败时保持空态，不伪造账户 */ }
 }
 
 async function loadAll() {
+  refreshTick.value++        // 心跳先行：自轮询面板（走势图等）与本轮同拍取数
+  await ensureAccounts()
   await Promise.all([loadCommon(), loadAccountScoped()])
 }
 
@@ -189,9 +210,12 @@ function switchAccount(acc) {
 }
 
 const accLabel = computed(() =>
-  accounts.find(a => a.key === account.value)?.label || '')
+  accounts.value.find(a => a.key === account.value)?.label || '')
 const currentStrategy = computed(() =>
-  accounts.find(a => a.key === account.value)?.strategy || '')
+  accounts.value.find(a => a.key === account.value)?.strategy || '')
+// D-127：当日换手日提醒（总览/策略/复盘都显示；盘中盘前也不用等 19:00 pending）
+const rebInfo = computed(() => overviews.value[account.value]?.rebalance || null)
+const rebToday = computed(() => !!rebInfo.value?.rebalance_today)
 const menuOpen = ref(false)   // 兼容保留
 const openGroup = ref(null)   // 触屏点击兜底：一级菜单
 const subOpen = ref(null)     // 触屏点击兜底：二级菜单
@@ -318,6 +342,27 @@ function cumText(o) {
                 @click="switchConsole(t.key)">{{ t.label }}</button>
         <span class="ml-auto hidden text-[11px] text-slate-400 md:inline">{{ accLabel }}</span>
       </div>
+      <!-- D-127：换手日提醒（所有子页可见）——盘中/盘前提示今天排程；晚间生成
+           pending 订单后直接提示待审批笔数，不点进「持仓」也能看到入口。 -->
+      <div v-if="view === 'console' && (rebToday || (orders.length && consoleView !== 'positions'))"
+           class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+        <template v-if="rebToday">
+          <span class="rounded-md bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-white">今日调仓日</span>
+          <span class="tabular font-semibold">{{ rebInfo.next_sched }}</span>
+          <template v-if="orders.length">
+            <span>待审批 {{ orders.length }} 笔（不否决 = 默认下一交易日开盘执行）</span>
+            <button class="qd-btn qd-btn--ghost ml-auto" @click="switchConsole('positions')">去审批 →</button>
+          </template>
+          <template v-else>
+            <span>今晚 19:00 流水线生成待成交订单，请于下一交易日开盘前到「调仓审批」确认</span>
+          </template>
+        </template>
+        <template v-else>
+          <span class="font-semibold">调仓审批</span>
+          <span>{{ orders.length }} 笔待成交订单待确认（不否决 = 默认下一交易日开盘执行）</span>
+          <button class="qd-btn qd-btn--ghost ml-auto" @click="switchConsole('positions')">去审批 →</button>
+        </template>
+      </div>
 
       <Transition name="qd-view" mode="out-in">
       <div :key="view + ':' + (view === 'console' ? consoleView : '')">
@@ -342,9 +387,10 @@ function cumText(o) {
           <!-- 持仓：管仓位 -->
           <div class="grid grid-cols-1 gap-5 xl:grid-cols-3">
             <div class="xl:col-span-2">
-              <PositionsTable :rows="positions" :account="account" :alerts="alerts" :orders="orders" />
+              <PositionsTable :rows="positions" :account="account" :account-label="accLabel"
+                              :alerts="alerts" :orders="orders" />
             </div>
-            <OrdersPanel :orders="orders" :trades="trades" :account="account"
+            <OrdersPanel :orders="orders" :trades="trades" :account="account" :account-label="accLabel"
                          @changed="loadAccountScoped" />
           </div>
         </div>
@@ -364,9 +410,10 @@ function cumText(o) {
           <!-- 复盘：查历史与验证（日报面板已按用户裁决移除——
                摘要在总览「今日要点」，全文点日历任意交易日查看） -->
           <BacktestPanel :account="account" />
+          <UniverseCompare />
           <div class="grid grid-cols-1 gap-5 xl:grid-cols-3">
             <div class="xl:col-span-2">
-              <OpsTable :rows="ops" :account="account" />
+              <OpsTable :rows="ops" :account="account" :account-label="accLabel" />
             </div>
             <JobLog @done="loadAll" />
           </div>

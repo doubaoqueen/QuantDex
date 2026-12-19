@@ -2,7 +2,7 @@
 import { ref, computed, inject, watch } from 'vue'
 import { api, fmt } from '../api.js'
 
-const props = defineProps({ orders: Array, trades: Array, account: String })
+const props = defineProps({ orders: Array, trades: Array, account: String, accountLabel: String })
 const emit = defineEmits(['changed'])
 const say = inject('toast', () => {})
 const kline = inject('kline')
@@ -48,10 +48,12 @@ async function cancel(id) {
 async function cancelAll() {
   const n = (props.orders || []).length
   if (!n) return
-  if (!confirm(`全部否决 ${n} 笔待成交订单？（整次调仓将被否决）`)) return
+  if (!confirm(`全部否决 ${n} 笔待成交订单？（服务端会重查该账户全部 pending；整次调仓将被否决）`)) return
+  // D-135：不把前端 id 列表当"全部"——服务端按账户取消全部 pending 并回查剩余
   const r = await api.post('/api/orders/cancel_batch',
-    { account: props.account, ids: (props.orders || []).map(o => o.id) })
-  say(r.msg || `已否决 ${n} 笔`)
+    { account: props.account, all_pending: true })
+  say(r.ok ? (r.msg || `已全部否决 ${n} 笔`)
+    : `未完成：${r.msg || '仍有待成交，请刷新后重试'}`)
   emit('changed')
 }
 
@@ -119,7 +121,7 @@ const shownTrades = computed(() => (props.trades || []).slice(0, 30))
           <button class="ml-auto rounded bg-amber-100 px-2 py-0.5 text-amber-800 hover:bg-amber-200"
                   @click="cancelTiny">否决小额单 &lt;5000 元</button>
           <button class="rounded bg-rose-100 px-2 py-0.5 text-rose-700 hover:bg-rose-200"
-                  @click="cancelAll">全部否决（{{ diff.rows.length }} 笔）</button>
+                  @click="cancelAll">全部否决（{{ (orders || []).length }} 笔）</button>
         </div>
         <table class="tabular w-full text-xs">
           <thead class="sticky top-0 bg-slate-50 text-slate-500">
@@ -247,7 +249,7 @@ const shownTrades = computed(() => (props.trades || []).slice(0, 30))
     <!-- 人工挂单 -->
     <div class="mt-auto space-y-2 border-t border-slate-100 pt-3">
       <div class="flex items-center gap-2">
-        <span class="qd-title">人工挂单（T+1 开盘撮合 · {{ account==='large' ? '大账户' : '小账户' }}）</span>
+        <span class="qd-title">人工挂单（T+1 开盘撮合 · {{ accountLabel || account }}）</span>
         <span v-if="lookup && lookup.name" class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
           {{ lookup.name }}<template v-if="lookup.industry"> · {{ lookup.industry }}</template>
           <template v-if="lookup.close != null"> · {{ fmt.n(lookup.close) }} 元</template>

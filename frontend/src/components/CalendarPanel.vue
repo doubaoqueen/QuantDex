@@ -1,6 +1,6 @@
 <script setup>
 // 运行日历（D-101，2026-11-24 用户需求）：一眼看清"哪天跑了、哪天被跳过"。
-// 每个交易日四行状态：行情分区 / 四账户账本快照 / 四账户日报 / 邮件。
+// 每个交易日：行情分区 / 各启用账户账本快照 / 各启用账户日报 / 邮件。
 // 动机：11-23 的 19:00 任务未触发，快照/日报/邮件整日静默消失，
 // 用户翻净值曲线才发现——缺口必须在打开控制台的第一眼可见。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -43,8 +43,6 @@ const cells = computed(() => {
   const pad = Array.from({ length: data.value.first_weekday }, () => null)
   return [...pad, ...data.value.days]
 })
-
-const accLabel = { large: '大', small: '小', div: '红', topk: '换' }
 
 function dayCls(d) {
   if (!d) return 'border-transparent'
@@ -119,7 +117,7 @@ const clickable = (d) => d && d.trading && !d.future
         </div>
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
-        <span class="flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>完整（行情+四账户快照+日报）</span>
+        <span class="flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>完整（行情+启用账户快照+日报）</span>
         <span class="flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-orange-500"></span>缺口日（悬停看缺什么）</span>
         <span>灰=非交易日</span>
         <span>点击交易日 → 当日账户全景</span>

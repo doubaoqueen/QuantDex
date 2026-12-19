@@ -30,11 +30,21 @@ from urllib.parse import parse_qs, urlparse
 import _bootstrap  # noqa: F401
 import pandas as pd
 
-from config import FEE_RATE, MIN_FEE, SLIP_RATE, STAMP_RATE, STORE_DIR, TRANSFER_RATE, board_limit
+from config import (
+    FEE_RATE,
+    MIN_FEE,
+    PANEL_START,
+    SLIP_RATE,
+    STAMP_RATE,
+    STORE_DIR,
+    TRANSFER_RATE,
+    board_limit,
+)
 from src.data.market import get_kline
 from src.data.snapshot import freshness as data_freshness
 from src.data.snapshot import update_spot_snapshot
 from src.data.storage import ParquetStore
+from src.strategies.multi_factor import rebalance_dates
 
 ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT / "frontend" / "dist"      # Vue3 构建产物（存在则替代内嵌旧页面）
@@ -59,12 +69,17 @@ def _serve_static(rel: str):
         return None
     ctype = _MIME.get(p.suffix.lower(), "application/octet-stream")
     return p.read_bytes(), ctype
-from src.strategies.registry import STRATEGIES
+from src.strategies.registry import STRATEGIES, all_accounts, default_account
 
 # 账户定义唯一来源 = src/strategies/registry.py（D-039），本文件不再硬编码
-ACCOUNTS = {k: {"db": STORE_DIR / "sim" / c["ledger"], "label": c["label"],
-                "suffix": c["backtest_suffix"], "group": c["group"]}
-            for k, c in STRATEGIES.items() if c.get("enabled")}
+# D-128：ACCOUNTS = 当前启用（写/日常）；ALL_ACCOUNTS = 含归档（只读历史/审计）。
+ALL_ACCOUNTS = {k: {"db": STORE_DIR / "sim" / c["ledger"], "label": c["label"],
+                    "suffix": c["backtest_suffix"], "group": c["group"],
+                    "ledger": c["ledger"], "reports": c["reports"],
+                    "enabled": bool(c.get("enabled")),
+                    "archived_at": c.get("archived_at")}
+                for k, c in STRATEGIES.items()}
+ACCOUNTS = {k: v for k, v in ALL_ACCOUNTS.items() if v["enabled"]}
 LOG = STORE_DIR / "logs" / "webapp_run.log"
 AUDIT = STORE_DIR / "logs" / "webapp_audit.log"
 START_LOG = STORE_DIR / "logs" / "webapp_starts.jsonl"   # 每次打开一行（时间戳/动作），D-045
@@ -303,6 +318,30 @@ def overview(acc):
                               "total": commission + stamp + slip}
         except Exception as e:  # noqa: BLE001
             print(f"[overview] 费用汇总失败: {e}", flush=True)
+        # D-127：总览也带当日换手日标记——不然默认页只有等到 19:00 后 pending
+        # 订单出现才看得到审批入口，盘中/盘前完全没有"今天要调仓"的提醒。
+        try:
+            lf = pd.read_sql_query(
+                "SELECT MAX(fill_date) d FROM trade_log WHERE status='filled'", conn)
+            last_fill = str(lf["d"].iloc[0]) if len(lf) and lf["d"].iloc[0] else None
+            cal = pd.to_datetime(pd.read_parquet(
+                STORE_DIR / "meta" / "trade_calendar.parquet", columns=["date"])["date"])
+            timing = _rebalance_timing(cal, pd.Timestamp.now().normalize(),
+                                       last_fill=last_fill, rebalance=20)
+            out["rebalance"] = {
+                "rebalance_today": bool(timing["rebalance_today"]),
+                "sched_today": bool(timing["sched_today"]),
+                "next_sched": (str(timing["next_sched"].date())
+                               if timing["next_sched"] is not None else None),
+                "next_rebalance": (str(timing["next_rebalance"].date())
+                                   if timing["next_rebalance"] is not None else None),
+                "days_to_sched": timing["days_to_sched"],
+                "days_to_rebalance": timing["days_to_rebalance"],
+                "pending": int(len(pend)),
+            }
+        except Exception as e:  # noqa: BLE001  日历/账本异常不拖垮总览
+            out["rebalance"] = None
+            print(f"[overview] 调仓日程计算失败: {e}", flush=True)
         return out
     finally:
         conn.close()
@@ -484,7 +523,7 @@ def school_data():
         w = json.load(open(base / "attribution_4w.json", encoding="utf-8"))
         ab = json.load(open(base / "attribution_alpha_beta.json", encoding="utf-8"))
         rows = []
-        for acc in ("large", "small", "div", "topk"):
+        for acc in STRATEGIES:
             v = w.get(acc, {})
             a = ab.get(acc, {})
             rows.append({"acc": acc,
@@ -495,7 +534,9 @@ def school_data():
                          "alpha_ann": (f"{a['alpha_ann']:+.1%}" if a.get("alpha_ann") is not None else "—"),
                          "t": f"{a.get('t_alpha', '—')}"})
         st["attr_rows"] = rows
-        st["attr_window"] = f"{w.get('large', {}).get('first', '')} ~ {w.get('large', {}).get('last', '')}"
+        starts = [v.get("first") for v in w.values() if v.get("first")]
+        ends = [v.get("last") for v in w.values() if v.get("last")]
+        st["attr_window"] = f"{min(starts) if starts else ''} ~ {max(ends) if ends else ''}"
     except Exception as e:  # noqa: BLE001
         st["attr_rows"] = []
         st["attr_window"] = f"归因数据缺失：{e}"
@@ -557,8 +598,7 @@ _CAND_LOCKS = {}          # acc -> Lock：同账户并发请求只算一次（D-
 def _account_strategy(acc):
     """账户 → 策略口径（唯一来源：registry）。换账户时因子面板/候选池都跟着变。"""
     try:
-        from src.strategies.registry import enabled_accounts
-        cfg = enabled_accounts().get(str(acc), {})
+        cfg = all_accounts().get(str(acc), {})
         key = str(cfg.get("strategy") or "corrected")
         label = str(cfg.get("label") or acc)
     except Exception:  # noqa: BLE001
@@ -589,7 +629,7 @@ PREFLIGHT_STRATEGIES = [
 ]
 
 
-def preflight_combo(budget: float, l_amount: float, acc: str = "large") -> dict:
+def preflight_combo(budget: float, l_amount: float, acc: str | None = None) -> dict:
     """组合可行性核查（D-104）：等比例公式看不见的三堵墙。
 
     等比例估算（可投入 = L÷|MDD|）隐含两个假设：等权 50 只分散可实现、
@@ -600,6 +640,7 @@ def preflight_combo(budget: float, l_amount: float, acc: str = "large") -> dict:
       手数 = floor((B/k*)/一手价)；成本含最低佣金/印花/过户/滑点；
       压力 = 单票跌停（元）与全组合跌停（元），对照 L 与理想 50 只设计。
     """
+    acc = acc or default_account()
     from config import board_limit
     try:
         cand = candidates(acc)
@@ -751,9 +792,9 @@ def preflight_check(l_amount: float):
     combo_15 = None
     try:
         main_invest = rows[0]["invest"] if rows else 0
-        combo, _ = preflight_combo(main_invest, l_amount, "large")
+        combo, _ = preflight_combo(main_invest, l_amount)
         if rows:
-            combo_15, _ = preflight_combo(rows[0]["invest_15"], l_amount, "large")
+            combo_15, _ = preflight_combo(rows[0]["invest_15"], l_amount)
     except Exception as e:  # noqa: BLE001  组合核查失败不拖垮体检主表
         combo = {"err": str(e)[:80]}
     # D-119：回放层——主策略推荐预算下"这个账户真实会长什么样"
@@ -847,8 +888,10 @@ def _candidates_compute(acc):
     store = _store
     strat = _account_strategy(acc)
     is_div = strat["key"] == "dividend"
-    symbols = universe.pit_union_symbols("000300", store)
-    snap = get_factor_snapshot(symbols, store=store)   # D-084：宽面板快照（缓存优先）
+    # D-125：候选池与实盘同口径——无门槛主板（00/60），不再用含创业板/科创板的沪深300 池
+    symbols = universe.mainboard_symbols(store)
+    snap = get_factor_snapshot(symbols, store=store,
+                               cache_key="mainboard")  # D-084：宽面板快照（缓存优先）
 
     if snap.empty:
         out = {"strategy": f"{strat['label']}（{'低换手+低波+股息率' if is_div else '低换手+低波+反转'}）",
@@ -922,10 +965,72 @@ def _candidates_compute(acc):
     return out
 
 
+def _rebalance_timing(cal, today, last_fill=None, rebalance: int = 20) -> dict:
+    """D-127：调仓排程与「今天是否换手日」的唯一计算入口。
+
+    与流水线 `W` 的 `dates[::20]` 同锚：面板首个交易日 = `PANEL_START` 之后的首个
+    交易日（2018-01-02），**不是**某只股票在库里的首日（600519 可追溯到 2015）。
+    此前用 600519 首日导致网格整体错位：真实 2026-12-28 的换手日被算成 12-10，
+    12-16 之后 `next_sched` 直接为空——换手日既不显示也不提醒。
+
+    同时按 D-057/D-131 语义计算本账户真正会调仓的日期：全局排程日只是候选日，
+    持有不足 rebalance 个交易日会顺延（`next_sched_skipped`）。持有天数含成交日
+    （成交日算第 1 天）——否则 T+1 成交后的下一个排程日只数到 19 天，会误顺延。
+    """
+    empty = {
+        "latest": None, "held_days": None, "next_sched": None,
+        "sched_today": False, "days_to_sched": None,
+        "held_at_next_sched": None, "next_sched_skipped": False,
+        "next_rebalance": None, "rebalance_today": False,
+        "days_to_rebalance": None, "held_at_next_rebalance": None,
+    }
+    cal = pd.DatetimeIndex(pd.to_datetime(cal)).dropna().unique().sort_values()
+    if cal.empty:
+        return empty
+    today = pd.Timestamp(today).normalize()
+    prior = cal[cal <= today]
+    if prior.empty:
+        return empty
+    latest = prior.max()
+    out = dict(empty, latest=latest)
+    held_days = (None if last_fill is None
+                 else int(((cal >= pd.Timestamp(last_fill)) & (cal <= latest)).sum()))
+    out["held_days"] = held_days
+
+    def _held(d):
+        if last_fill is None:
+            return None
+        return int(((cal >= pd.Timestamp(last_fill)) & (cal <= d)).sum())
+
+    # 与 composite_topn 同锚：面板 start=PANEL_START，再从首日每 20 个交易日切一格
+    axis = cal[cal >= pd.Timestamp(PANEL_START)]
+    sched = rebalance_dates(axis if len(axis) else cal, rebalance)
+    # 用日历上的「今天」取待排程日，而不是 latest（周末/节假日 latest 是上一个
+    # 交易日）：否则周五是排程日时，整个周末都会误报"今日调仓日"。
+    upcoming = sched[sched >= today]
+    if not len(upcoming):
+        return out
+    ns = upcoming[0]
+    out["next_sched"] = ns
+    out["sched_today"] = bool(ns == today)
+    out["days_to_sched"] = int(((cal > latest) & (cal <= ns)).sum())
+    out["held_at_next_sched"] = _held(ns)
+
+    due = [d for d in upcoming if _held(d) is None or _held(d) >= rebalance]
+    if due:
+        nr = due[0]
+        out["next_rebalance"] = nr
+        out["rebalance_today"] = bool(nr == today)
+        out["days_to_rebalance"] = int(((cal > latest) & (cal <= nr)).sum())
+        out["held_at_next_rebalance"] = _held(nr)
+    out["next_sched_skipped"] = (out["next_rebalance"] != out["next_sched"])
+    return out
+
+
 def strategy_outlook(acc):
     """策略动向卡片（D-072，用户 2026-11-07 构想）：把 20 日调仓之间的黑箱打开。
 
-    展示三块——① 调仓节奏（已持有 X/20 交易日，D-057 语义）；② 行业迁移对比
+    展示三块——① 调仓节奏（已持有 X/20 交易日，含成交日，D-057/D-131 语义）；② 行业迁移对比
     （当前持仓 vs 影子 Top50 的申万一级分布——"策略此刻偏向什么经济体"）；
     ③ 影子调仓（如果今天调仓的新 Top50 与当前持仓的重合度 + 新增/出局明细折叠）。
 
@@ -933,7 +1038,6 @@ def strategy_outlook(acc):
     只展示、不构成调仓建议、无任何操作入口——实际执行严格按 20 日纪律
     （防御性/择时性提前调仓已被 D-022/026/033/061/069 五轮回测否定）。
     """
-    store = _store
     out = candidates(acc)                      # 顺带把全池打分算好并缓存
     hit = _CAND_CACHE.get(acc)
     if not hit or len(hit) < 3:
@@ -943,7 +1047,7 @@ def strategy_outlook(acc):
     # 原来的 `df_full.nlargest(50, "score")` 在空表上直接 KeyError。
     if df_full is None or df_full.empty or "score" not in df_full.columns:
         return {"err": "策略动向暂不可用（候选池为空，行情/快照可能正在更新，稍后刷新）"}
-    held, last_fill = set(), None
+    held, last_fill, pending = set(), None, 0
     conn = _db(acc)
     if conn is not None:
         try:
@@ -953,6 +1057,12 @@ def strategy_outlook(acc):
             lf = pd.read_sql_query(
                 "SELECT MAX(fill_date) d FROM trade_log WHERE status='filled'", conn)
             last_fill = str(lf["d"].iloc[0]) if len(lf) and lf["d"].iloc[0] else None
+            try:
+                pn = pd.read_sql_query(
+                    "SELECT COUNT(*) n FROM trade_log WHERE status='pending'", conn)
+                pending = int(pn["n"].iloc[0]) if len(pn) else 0
+            except Exception:  # noqa: BLE001  测试/旧库可能没有 pending 字段
+                pending = 0
         finally:
             conn.close()
 
@@ -983,30 +1093,38 @@ def strategy_outlook(acc):
     dist_held = Counter(inds.get(s, "其他") for s in held)
     dist_shadow = Counter(inds.get(s, "其他") for s in shadow_syms)
 
-    # 调仓节奏（D-057 语义：已持有交易日数 / 20；满 20 后在下一个全局排程日执行）
-    held_days = next_sched = None
+    # 调仓节奏（D-057/D-131 语义 + D-127 同锚排程）：已持有交易日数（含成交日）/ 20；
+    # 满 20 后在下一个全局排程日执行；今天正是换手日时必须在卡片与邮件里提醒。
+    timing = {}
+    calendar_end = None
     try:
         cal = pd.DatetimeIndex(sorted(pd.to_datetime(pd.read_parquet(
             STORE_DIR / "meta" / "trade_calendar.parquet", columns=["date"])["date"]).unique()))
-        latest = cal[cal <= pd.Timestamp.now().normalize()].max()
-        if last_fill:
-            held_days = int(((cal > pd.Timestamp(last_fill)) & (cal <= latest)).sum())
-        # D-095（体检后用户发现"面板时间对不上"）：composite_topn 的 dates 轴锚在
-        # **数据实际起点**（store 首日 2018-01-02），而这里曾用 1990 起的全日历——
-        # 两个 [::20] 网格差 9 天（12-09 vs 11-30），显示与执行不同锚。修正为同源。
-        first_data = pd.to_datetime(store.read("daily", "600519__qfq",
-                                               columns=["date"])["date"]).min()
-        axis = cal[cal >= first_data]
-        sched = axis[::20]                      # 与 composite_topn 的 dates[::20] 真同构
-        upcoming = sched[sched > latest]
-        next_sched = str(upcoming[0].date()) if len(upcoming) else None
+        calendar_end = str(cal.max().date()) if len(cal) else None
+        timing = _rebalance_timing(cal, pd.Timestamp.now().normalize(),
+                                  last_fill=last_fill, rebalance=20)
     except Exception:  # noqa: BLE001
         pass
 
+    def _date_text(v):
+        if v is None or pd.isna(v):
+            return None
+        return str(pd.Timestamp(v).date())
+
     return {"date": (str(out.get("date")) if out.get("date") else None),
             "pool": int(len(df_full)),
-            "held_days": held_days, "rebalance": 20, "next_sched": next_sched,
-            "last_fill": last_fill,
+            "held_days": timing.get("held_days"), "rebalance": 20,
+            "next_sched": _date_text(timing.get("next_sched")),
+            "next_rebalance": _date_text(timing.get("next_rebalance")),
+            "sched_today": bool(timing.get("sched_today")),
+            "rebalance_today": bool(timing.get("rebalance_today")),
+            "days_to_sched": timing.get("days_to_sched"),
+            "days_to_rebalance": timing.get("days_to_rebalance"),
+            "next_sched_skipped": bool(timing.get("next_sched_skipped")),
+            "held_at_next_sched": timing.get("held_at_next_sched"),
+            "held_at_next_rebalance": timing.get("held_at_next_rebalance"),
+            "calendar_end": calendar_end,
+            "pending": pending, "last_fill": last_fill,
             "overlap_pct": round(len(keep) / max(len(shadow_syms), 1), 3),
             "counts": {"keep": len(keep), "new": len(new), "exit": len(exit_)},
             "industry_held": dict(dist_held), "industry_shadow": dict(dist_shadow),
@@ -1122,10 +1240,23 @@ def position_alerts(acc):
     return {"rows": rows}
 
 
-def backtest(acc="large"):
+def _read_nav_file(path):
+    """读 05/06 净值产物（date 列或索引 + nav 列）。D-125 抽出以便测试口径后缀。"""
+    df = pd.read_parquet(path)
+    if "date" in df.columns:
+        df = df.set_index("date")
+    s = df["nav"].astype(float).sort_index()
+    s.index = pd.to_datetime(s.index)
+    return s
+
+
+def backtest(acc=None, universe="mainboard"):
     """回测/样本外结果（05/06 的 parquet 产物 + 基准），供前端回测面板。
 
-    账户 div 对应红利版产物（*_div 后缀，05/06 以 dividend 策略生成），其余为现行版。"""
+    账户 div 对应红利版产物（*_div 后缀，05/06 以 dividend 策略生成），其余为现行版。
+    D-125：默认读**无门槛主板池**产物（*_mb）；universe=csi300 可看旧口径对照。"""
+    acc = acc or default_account()
+    mb = "_mb" if universe == "mainboard" else ""
     import numpy as np
 
     try:
@@ -1133,13 +1264,7 @@ def backtest(acc="large"):
         bench.index = pd.to_datetime(bench.index)
         bench = bench.sort_index()
 
-        def _nav(path):
-            df = pd.read_parquet(path)
-            if "date" in df.columns:
-                df = df.set_index("date")
-            s = df["nav"].astype(float).sort_index()
-            s.index = pd.to_datetime(s.index)
-            return s
+        _nav = _read_nav_file
 
         def _stats(nav):
             r = nav.pct_change().dropna()
@@ -1166,14 +1291,16 @@ def backtest(acc="large"):
         # 账户 -> 回测产物映射（D-032）：
         #   large=现行版；topk=TopkDropout 版(_tk)；div=红利版(_div)；
         #   small 无独立回测（3只整手执行验证组合）——展示现行版并明确标注"参考"
-        suffix = ACCOUNTS.get(acc, {}).get("suffix", "")
+        suffix = ALL_ACCOUNTS.get(acc, {}).get("suffix", "")
         name = ("红利版：低换手+低波+股息率" if suffix == "_div" else
                 "TopkDropout 版：同现行因子+换手上界（n_drop=5/期）" if suffix == "_tk" else
                 "现行版：低换手+低波+反转")
         if acc == "small":
             name = "参考：现行版（小账户为 3 只整手执行验证，无独立历史回测）"
-        nav_full = _nav(STORE_DIR / "portfolio_results" / f"nav_000300_top50_reb20{suffix}.parquet")
-        nav_oos = _nav(STORE_DIR / "walkforward_results" / f"nav_oos_000300{suffix}.parquet")
+        if mb:
+            name += " · 主板池（00/60）"
+        nav_full = _nav(STORE_DIR / "portfolio_results" / f"nav_000300_top50_reb20{suffix}{mb}.parquet")
+        nav_oos = _nav(STORE_DIR / "walkforward_results" / f"nav_oos_000300{suffix}{mb}.parquet")
         # 样本内 = 全周期曲线在 walk-forward 起点之前的那一段；样本外单独一条（不拼成一条线）
         nav_is = nav_full[nav_full.index < nav_oos.index[0]]
         out = {"strategy": name,
@@ -1263,19 +1390,153 @@ def orders(acc):
         conn.close()
 
 
-def kline(symbol, acc="large", days=250):
-    """单标的近 N 个交易日行情 + 该账户的持有起始日（点持仓看走势用）。"""
+_KLINE_LIVE_CACHE: dict = {}          # sym -> (ts, df)：D-122 展示级实时日线
+_LAST_TD_CACHE: list = [None, None]     # [day_key, "YYYY-MM-DD"]：最近已过交易日，按天缓存
+
+
+def _last_trade_date():
+    """最近一个已过去的交易日（YYYY-MM-DD）；读不到日历返回 None。"""
+    key = time.strftime("%Y-%m-%d")
+    if _LAST_TD_CACHE[0] == key:
+        return _LAST_TD_CACHE[1]
+    try:
+        cal = pd.to_datetime(pd.read_parquet(
+            STORE_DIR / "meta" / "trade_calendar.parquet", columns=["date"])["date"])
+        last = str(cal[cal <= pd.Timestamp.now()].max().date())
+    except Exception:  # noqa: BLE001
+        last = None
+    _LAST_TD_CACHE[:] = [key, last]
+    return last
+
+
+def _fetch_kline_em(sym: str):
+    """东财 qfq 日线（stock_zh_a_hist）。该端点偶发断连（2026-12-07 实录：
+    adjust=qfq 报 RemoteDisconnected、不复权正常）——失败返回 None 走新浪降级。"""
+    try:
+        from src.data.sources import ak
+        start = (pd.Timestamp.now() - pd.Timedelta(days=400)).strftime("%Y%m%d")
+        end = pd.Timestamp.now().strftime("%Y%m%d")
+        raw = ak.stock_zh_a_hist(symbol=sym, period="daily",
+                                 start_date=start, end_date=end, adjust="qfq")
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None or not len(raw) or "日期" not in raw.columns:
+        return None
+    return pd.DataFrame({
+        "date": pd.to_datetime(raw["日期"]).dt.strftime("%Y-%m-%d"),
+        "open": pd.to_numeric(raw["开盘"], errors="coerce"),
+        "close": pd.to_numeric(raw["收盘"], errors="coerce"),
+        "high": pd.to_numeric(raw["最高"], errors="coerce"),
+        "low": pd.to_numeric(raw["最低"], errors="coerce"),
+        "volume": pd.to_numeric(raw["成交量"], errors="coerce"),
+        "amount": pd.to_numeric(raw["成交额"], errors="coerce"),
+        "pct_chg": pd.to_numeric(raw["涨跌幅"], errors="coerce"),
+        "turnover": pd.to_numeric(raw["换手率"], errors="coerce"),
+    }).dropna(subset=["close"])
+
+
+def _fetch_kline_sina(sym: str):
+    """新浪 qfq 日线（stock_zh_a_daily）——东财断连时的降级源。
+
+    换手率新浪给的是小数（0.188=18.8%），×100 对齐仓库百分比口径；
+    涨跌幅源里没有，用收盘价差分补。"""
+    try:
+        from src.data.sources import ak
+        prefix = "sh" if sym.startswith(("6", "9", "5")) else "sz"
+        start = (pd.Timestamp.now() - pd.Timedelta(days=400)).strftime("%Y%m%d")
+        end = pd.Timestamp.now().strftime("%Y%m%d")
+        raw = ak.stock_zh_a_daily(symbol=prefix + sym, start_date=start,
+                                  end_date=end, adjust="qfq")
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None or not len(raw) or "close" not in raw.columns:
+        return None
+    df = pd.DataFrame({
+        "date": pd.to_datetime(raw["date"]).dt.strftime("%Y-%m-%d"),
+        "open": pd.to_numeric(raw["open"], errors="coerce"),
+        "close": pd.to_numeric(raw["close"], errors="coerce"),
+        "high": pd.to_numeric(raw["high"], errors="coerce"),
+        "low": pd.to_numeric(raw["low"], errors="coerce"),
+        "volume": pd.to_numeric(raw["volume"], errors="coerce"),
+        "amount": pd.to_numeric(raw["amount"], errors="coerce"),
+    }).dropna(subset=["close"])
+    if "turnover" in raw.columns:
+        df["turnover"] = pd.to_numeric(raw["turnover"], errors="coerce") * 100.0
+    if len(df) > 1:
+        df["pct_chg"] = (df["close"].pct_change() * 100.0).round(2)
+    return df if len(df) else None
+
+
+def _fetch_kline_live(sym: str):
+    """按需拉 qfq 日线（**只做展示，不落库**——避免拼接源污染仓库，D-110 教训）。
+
+    D-122：涨跌停面板改读全市场三池后，点开的标的常在策略池外（仓库无文件），
+    或已离开更新池（仓库停在离池那天，如 603708 家家悦停在 11-27）。
+    东财优先、新浪降级；进程内 10 分钟缓存；两条路都失败返回 None，
+    由调用方降级到仓库旧数据并如实标注 as_of。
+    """
+    now = time.time()
+    hit = _KLINE_LIVE_CACHE.get(sym)
+    if hit and now - hit[0] < 600:
+        return hit[1]
+    df = _fetch_kline_em(sym)
+    if df is None or not len(df):
+        df = _fetch_kline_sina(sym)
+    if df is None or not len(df):
+        return None
+    _KLINE_LIVE_CACHE[sym] = (now, df)
+    return df
+
+
+def _kline_for_display(sym: str):
+    """走势弹窗取数：仓库 qfq 优先；停更/缺失时按需实时拉（展示口径）。
+
+    返回 (df|None, as_of|None)。as_of 非空 = 实时拉取失败、只能给到仓库截止日
+    （如实标注，前端提示"数据截至"）。离池标的的仓库数据停在离开更新池那天——
+    例：603708 家家悦 2026-12-07 涨停，仓库 qfq 停在 11-27。
+    """
+    k = None
+    try:
+        k = get_kline(sym, adjust="qfq", store=_store)
+    except Exception:  # noqa: BLE001
+        k = None
+    stale = k is None or not len(k)
+    last_td = _last_trade_date()
+    if not stale and last_td:
+        try:
+            stale = str(pd.to_datetime(k["date"]).max().date()) < last_td
+        except Exception:  # noqa: BLE001
+            pass
+    if not stale:
+        return k, None
+    live = _fetch_kline_live(sym)
+    if live is not None and len(live):
+        return live, None
+    if k is not None and len(k):
+        try:
+            return k, str(pd.to_datetime(k["date"]).max().date())
+        except Exception:  # noqa: BLE001
+            return k, None
+    return None, None
+
+
+def kline(symbol, acc=None, days=250):
+    """单标的近 N 个交易日行情 + 该账户的持有起始日（点持仓/涨跌停面板看走势用）。
+
+    D-122：仓库缺或停更时按需拉东财实时日线（只做展示不落库）；两条路都失败
+    才报"没有行情数据"，且实时失败仓库有旧数据时返回 as_of 供前端如实标注。
+    """
     sym = str(symbol or "").strip()
+    acc = acc or default_account()
     if not (len(sym) == 6 and sym.isdigit()):
         return {"err": "代码须为 6 位数字"}
     names, inds = _meta_maps()
     out = {"symbol": sym, "name": names.get(sym, ""), "industry": inds.get(sym, "")}
-    try:
-        k = get_kline(sym, adjust="qfq", store=_store)
-    except Exception:  # noqa: BLE001
-        return {**out, "err": f"没有 {sym} 的行情数据"}
+    k, as_of = _kline_for_display(sym)
     if k is None or not len(k):
-        return {**out, "err": f"没有 {sym} 的行情数据"}
+        return {**out, "err": f"没有 {sym} 的行情数据（非池内标的且实时拉取失败）"}
+    if as_of:
+        out["as_of"] = as_of
     k = k.sort_values("date").tail(max(20, int(days)))
     dts = pd.to_datetime(k["date"])
     out.update({
@@ -1342,19 +1603,38 @@ def cancel_order(acc, order_id):
         conn.close()
 
 
-def cancel_orders_bulk(acc, max_amount=None, ids=None):
-    """批量否决待成交单：按 id 列表，或按"成交额低于阈值"（清理凑权重的小额单）。
+def _pending_count(conn) -> int:
+    try:
+        return int(conn.execute(
+            "SELECT COUNT(*) FROM trade_log WHERE status='pending'").fetchone()[0])
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def cancel_orders_bulk(acc, max_amount=None, ids=None, all_pending=False):
+    """批量否决待成交单：全部（all_pending）/ 按 id 列表 / 按"成交额低于阈值"。
 
     小额单的问题：最低佣金 5 元，单笔 500 元 → 佣金占比 1%，远高于它想修正的
     权重偏差（<0.3% NAV）。这类单长期是负期望，所以给一个一键清理入口。
+
+    D-135（审批反转事故）：`all_pending=True` 必须**服务端按账户重查全部 pending**
+    （不信前端传来的 id 列表）；单事务 UPDATE + 再查 pending 数，只有剩余=0 才 ok。
+    返回 pending_before / pending_after，UI/报告能验证"全部否决"真的完成。
     """
     conn = _db(acc)
     if conn is None:
         return {"ok": False, "msg": "账户不存在"}
     try:
-        if ids:
+        conn.execute("BEGIN IMMEDIATE")
+        before = _pending_count(conn)
+        if all_pending:
+            cur = conn.execute(
+                "UPDATE trade_log SET status='cancelled', note=note || '（全部否决）' "
+                "WHERE status='pending'")
+        elif ids:
             clean = [int(i) for i in ids if str(i).strip().lstrip("-").isdigit()]
             if not clean:
+                conn.rollback()
                 return {"ok": False, "msg": "没有合法的订单号"}
             marks = ",".join("?" * len(clean))
             cur = conn.execute(
@@ -1363,16 +1643,36 @@ def cancel_orders_bulk(acc, max_amount=None, ids=None):
         else:
             thr = float(max_amount or 0)
             if thr <= 0:
+                conn.rollback()
                 return {"ok": False, "msg": "阈值必须为正数"}
             cur = conn.execute(
                 "UPDATE trade_log SET status='cancelled', note=note || '（小额单否决）' "
                 "WHERE status='pending' AND amount < ?", (thr,))
-        conn.commit()
         n = cur.rowcount
-        return {"ok": n > 0, "n": n,
-                "msg": f"已否决 {n} 笔" if n else "没有匹配的待成交单"}
+        after = _pending_count(conn)
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": False, "msg": f"批量取消失败：{str(e)[:80]}"}
     finally:
         conn.close()
+    if all_pending:
+        ok = after == 0
+        if ok:
+            msg = (f"已全部否决 {n} 笔，待成交 0 笔" if n
+                   else "没有待成交订单（已为 0 笔）")
+        else:
+            msg = f"已否决 {n} 笔，但仍有 {after} 笔待成交（可能并发新单），请刷新后重试"
+        return {"ok": ok, "n": n, "pending_before": before, "pending_after": after,
+                "all_pending": True, "msg": msg}
+    msg = f"已否决 {n} 笔" if n else "没有匹配的待成交单"
+    if after > 0:
+        msg += f"（剩余待成交 {after} 笔）"
+    return {"ok": n > 0, "n": n, "pending_before": before, "pending_after": after,
+            "all_pending": False, "msg": msg}
 
 
 def add_order(acc, symbol, side, qty, price=None):
@@ -1462,32 +1762,122 @@ def add_order(acc, symbol, side, qty, price=None):
         conn.close()
 
 
-def limit_watch():
-    """全池涨跌停观察（D-063 用户需求）：当日触及涨/跌停的标的清单。
+def _pool_items(df: pd.DataFrame, kind: str) -> list:
+    """东财池行 → 面板条目（pct 转小数口径，与旧扫描一致）。
 
-    持仓行的涨跌停徽章只在"自己持仓触板"时可见（低换手组合很少触板），
-    这里给全池视角：今天市场上谁在板上。判定与撮合侧同源
-    （config.board_limit：ST ±5%、创/科 ±20%、主板 ±10%，名称判 ST）；
-    价格口径=收盘 vs 昨收（日线分区一次读全市场，300 秒缓存）。
+    kind: up=涨停池 / down=跌停池 / broke=炸板池；池字段缺失时附加项为 None，
+    前端按有无渲染徽章。池子成员资格=交易所事实（含 ST ±5% 的判定），不再用
+    本地 board_limit 重判——旧扫描自判只覆盖策略池，正是 D-122 要修的漏报。
     """
-    now = time.time()
-    if _cache["limit"][1] is not None and now - _cache["limit"][0] < 300:
-        return _cache["limit"][1]
+    out = []
+    for r in df.to_dict("records"):
+        sym = str(r.get("代码", "")).zfill(6)
+        try:
+            pct = round(float(r.get("涨跌幅")) / 100.0, 4)
+        except (TypeError, ValueError):
+            continue
+
+        def _num(key):
+            v = r.get(key)
+            try:
+                return round(float(v), 2) if v is not None and pd.notna(v) else None
+            except (TypeError, ValueError):
+                return None
+
+        def _int(key):
+            v = r.get(key)
+            try:
+                return int(v) if v is not None and pd.notna(v) else None
+            except (TypeError, ValueError):
+                return None
+
+        item = {"symbol": sym, "name": str(r.get("名称", sym)),
+                "industry": str(r.get("所属行业") or "-"), "pct": pct}
+        if kind == "up":
+            item.update(streak=_int("连板数"), breaks=_int("炸板次数"),
+                        seal_amt=_num("封板资金"), first_seal=str(r.get("首次封板时间") or ""))
+        elif kind == "down":
+            item.update(streak=_int("连续跌停"), seal_amt=_num("封单资金"),
+                        opens=_int("开盘次数"))
+        else:                                   # broke：盘中触板、收盘未封住
+            item.update(breaks=_int("炸板次数"), limit_price=_num("涨停价"),
+                        first_seal=str(r.get("首次封板时间") or ""))
+        out.append(item)
+    return out
+
+
+def _limit_watch_pools():
+    """东财三池（涨停/跌停/炸板，全市场收盘口径）→ 面板数据；ztpool 缺失返回 None（降级）。"""
+    zdir = STORE_DIR / "market" / "ztpool"
+    zp = zdir / "ztpool.parquet"
+    if not zp.exists():
+        return None
+    try:
+        z = pd.read_parquet(zp)
+        zdate = pd.to_datetime(z["date"]).max()
+        up = _pool_items(z[pd.to_datetime(z["date"]) == zdate], "up")
+    except Exception:  # noqa: BLE001
+        return None
+    if not up and zdate is pd.NaT:
+        return None
+    up.sort(key=lambda x: -x["pct"])
+
+    down, broke, notes = [], [], []
+    for fname, kind, label in (("dtpool.parquet", "down", "跌停池"),
+                               ("zbp.parquet", "broke", "炸板池")):
+        p = zdir / fname
+        if not p.exists():
+            notes.append(f"{label}未采集（跑一次 scripts/50）")
+            continue
+        try:
+            d = pd.read_parquet(p)
+            ddate = pd.to_datetime(d["date"]).max()
+            items = _pool_items(d[pd.to_datetime(d["date"]) == ddate], kind)
+        except Exception:  # noqa: BLE001
+            notes.append(f"{label}读取失败")
+            continue
+        if ddate < zdate:
+            notes.append(f"{label}截至 {ddate.date()}")
+        items.sort(key=lambda x: x["pct"] if kind == "down" else -x["pct"])
+        if kind == "down":
+            down[:] = items
+        else:
+            broke[:] = items
+
+    date = str(zdate.date())
+    note = "东财三池·全市场收盘口径（夜链 19:00 后含当日）；炸板=盘中触板但收盘未封住"
+    if notes:
+        note += "；" + "、".join(notes)
+    try:                        # 池子落后于日线分区时如实提示（夜链未跑的信号）
+        parts = sorted(p.stem for p in (STORE_DIR / "market" / "daily_by_date").glob("*.parquet"))
+        if parts and date < parts[-1]:
+            note += f"；池子截至 {date}，分区已到 {parts[-1]}（等夜链 19:00 采集）"
+    except Exception:  # noqa: BLE001
+        pass
+    return {"date": date, "up": up, "down": down, "broke": broke, "n_pool": None,
+            "source": "pool", "note": note}
+
+
+def _limit_watch_scan():
+    """降级路径（D-122 前的旧实现）：扫 daily_by_date 分区自判涨跌停。
+
+    分区只含策略池（000300/000905 PIT 成分，~880 只）——**不是全市场**，
+    只在东财三池缺失时兜底，且必须如实标注口径。
+    """
     names, inds = _meta_maps()
     pdir = STORE_DIR / "market" / "daily_by_date"
     parts = sorted(p.stem for p in pdir.glob("*.parquet")) if pdir.exists() else []
     if len(parts) < 2:
-        out = {"date": None, "up": [], "down": [], "note": "按日分区缺失（先跑 18 号重建）"}
-        _cache["limit"] = (now, out)
-        return out
+        return {"date": None, "up": [], "down": [], "broke": [], "n_pool": 0,
+                "source": "scan",
+                "note": "降级：策略池扫描（非全市场）——按日分区缺失（先跑 18 号重建）"}
     date = parts[-1]
     try:
         today = pd.read_parquet(pdir / f"{date}.parquet", columns=["symbol", "close"])
         prev = pd.read_parquet(pdir / f"{parts[-2]}.parquet", columns=["symbol", "close"])
     except Exception as e:  # noqa: BLE001
-        out = {"date": date, "up": [], "down": [], "note": f"分区读取失败: {e}"}
-        _cache["limit"] = (now, out)
-        return out
+        return {"date": date, "up": [], "down": [], "broke": [], "n_pool": 0,
+                "source": "scan", "note": f"分区读取失败: {e}"}
     m = today.merge(prev, on="symbol", how="inner", suffixes=("", "_prev"))
     m = m[(m["close"] > 0) & (m["close_prev"] > 0)]
     m["pct"] = m["close"] / m["close_prev"] - 1.0
@@ -1502,10 +1892,46 @@ def limit_watch():
         (up if tag == "涨停" else down).append(item)
     up.sort(key=lambda x: -x["pct"])
     down.sort(key=lambda x: x["pct"])
-    out = {"date": date, "up": up, "down": down,
-           "n_pool": int(len(m)), "note": "收盘口径；撮合侧用开盘价判定，边界股可能有出入"}
+    return {"date": date, "up": up, "down": down, "broke": [],
+            "n_pool": int(len(m)), "source": "scan",
+            "note": f"降级口径：策略池日线扫描（{len(m)} 只，非全市场）——东财三池缺失，"
+                    "先跑 scripts/50；判定与撮合同源（ST ±5%/创科 ±20%/主板 ±10%）"}
+
+
+def limit_watch():
+    """全池涨跌停观察（D-063；D-122 修正数据源）。
+
+    旧实现扫 daily_by_date 分区自判——分区只含策略池（~880 只），"全池"名不副实：
+    2026-12-07 实况全市场涨停 51 只（东财池），面板只显示池内 6 只，中央商场/
+    家家悦等池外真涨停全部漏报（用户实录）。现主源=50 号采集的东财三池
+    （涨停/跌停/炸板，全市场收盘口径，含连板数/封板资金/炸板次数）；
+    三池缺失时降级回旧扫描并如实标注。300 秒缓存不变。
+    """
+    now = time.time()
+    if _cache["limit"][1] is not None and now - _cache["limit"][0] < 300:
+        return _cache["limit"][1]
+    out = _limit_watch_pools()
+    if out is None:
+        out = _limit_watch_scan()
     _cache["limit"] = (now, out)
     return out
+
+
+def universe_compare():
+    """两池回测对比（D-124）：沪深300 成分 vs 无门槛主板全池。
+
+    数据由 scripts/65_universe_compare.py 生成（research_results/universe_compare.json），
+    面板只读不算——回测重跑一次要几分钟，不该由页面请求触发。
+    """
+    p = STORE_DIR / "research_results" / "universe_compare.json"
+    if not p.exists():
+        return {"ok": False, "note": "尚未生成——先跑 scripts/65_universe_compare.py"}
+    try:
+        out = json.loads(p.read_text(encoding="utf-8"))
+        out["ok"] = True
+        return out
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "note": f"读取失败: {e}"}
 
 
 def regime():
@@ -1550,6 +1976,8 @@ def regime():
 
 
 def reports(acc):
+    if acc not in ALL_ACCOUNTS:
+        return []
     d = STORE_DIR / "reports" / acc
     if not d.exists():
         return []
@@ -1557,9 +1985,10 @@ def reports(acc):
 
 
 def report_text(acc, date):
-    """读日报文本。account 必须在注册表内、date 必须是 YYYY-MM-DD——防路径遍历（D-034）。"""
+    """读日报文本。account 必须在注册表内（含已归档账户，只读历史）、date 必须是
+    YYYY-MM-DD——防路径遍历（D-034）。"""
     import re as _re
-    if acc not in ACCOUNTS:
+    if acc not in ALL_ACCOUNTS:
         return "未找到日报（账户不存在）"
     if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date or "")):
         return "未找到日报（日期非法）"
@@ -1641,11 +2070,12 @@ def calendar_data(month: str = "") -> dict:
 
 
 def day_detail(date: str) -> dict:
-    """某交易日的账户全景（D-103）：四账户净值/当日收益/持仓明细/当日成交/日报。
+    """某交易日的账户全景（D-103）：全部账户（含归档）净值/当日收益/持仓/成交/日报。
 
     日历面板点选某天后展示：值取自账本快照（按当日收盘价），当日成交取
     trade_log（fill_date=当日），日报取 reports/<账户>/<当日>.md。缺快照的
-    账户如实显示缺口（nav=None）——点缺口日能看到"那天什么都没跑"。
+    账户如实显示缺口（nav=None）——点缺口日能看到"那天什么都没跑"；D-128 起
+    归档账户仍可查历史，带 `archived` 标记，不会被误报为当日缺口。
     """
     import re as _re
     import sqlite3
@@ -1657,12 +2087,15 @@ def day_detail(date: str) -> dict:
            "market": (STORE_DIR / "market" / "daily_by_date" / f"{date}.parquet").exists(),
            "accounts": []}
     try:
-        from src.strategies.registry import enabled_accounts as _ea
-        accs = _ea()
+        accs = all_accounts()
     except Exception:  # noqa: BLE001
         accs = {}
     for key, cfg in accs.items():
-        entry = {"key": key, "label": cfg["label"], "group": cfg["group"], "nav": None}
+        archived_at = cfg.get("archived_at")
+        is_archived = (not cfg.get("enabled")
+                       and (not archived_at or date >= archived_at))
+        entry = {"key": key, "label": cfg["label"], "group": cfg["group"], "nav": None,
+                 "archived": bool(is_archived), "archived_at": archived_at}
         db = STORE_DIR / "sim" / cfg["ledger"]
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -1733,7 +2166,7 @@ def _job_cmd(name: str) -> list:
         "update": update + ["--skip-minute"],
         # 只补 5 分钟线（可选任务；同样与 19:00 任务链互斥）
         "minute": update + ["--minute-only"],
-        # 完整每日流程：更新行情 + 四账户流水线 + 合并日报邮件（自动链用）
+        # 完整每日流程：更新行情 + 启用账户流水线 + 合并日报邮件（自动链用）
         # 分钟线已挪到 10_daily_run 的邮件之后（D-090），不再拖慢发信
         "daily": daily,
         # 数据已是最新，只补流水线 + 合并日报邮件（自动链用）
@@ -1831,7 +2264,7 @@ def _holes_now() -> list:
 def _gap_repair(auto: bool, holes: list) -> bool:
     """漏跑交易日 → 启动"区间重抓"（快照只能写最近一个收盘日，补不了历史）。
 
-    自动链跑完整每日流程（重抓 + 四账户流水线 + 合并日报），手动点「更新行情」
+    自动链跑完整每日流程（重抓 + 启用账户流水线 + 合并日报），手动点「更新行情」
     只补行情不发信（与两个按钮原本的语义一致）。返回任务是否真的启动了。
     """
     span = holes[0] if len(holes) == 1 else f"{holes[0]} … {holes[-1]}"
@@ -1940,7 +2373,7 @@ def _spot_work(auto=False):
             else:
                 _note("[auto] 行情已更新且当日日报齐全，无需再跑流水线")
         else:
-            _note("[auto] 快照不可用 → 跑完整每日流程（更新行情 + 四账户流水线 + 合并日报邮件）")
+            _note("[auto] 快照不可用 → 跑完整每日流程（更新行情 + 启用账户流水线 + 合并日报邮件）")
             did = bool(start_job("daily").get("ok"))
     finally:
         _job["busy"] = None
@@ -2059,8 +2492,8 @@ def _qparam(q: dict, name: str, default: str, cast=None):
         raise _BadParam(f"参数 {name}={raw!r} 非法") from None
 
 
-def _acc(q: dict, default: str = "large") -> str:
-    return q.get("account", [default])[0]
+def _acc(q: dict, default: str | None = None) -> str:
+    return q.get("account", [default or default_account()])[0]
 
 
 # path -> 处理器(parse_qs 后的 query dict) -> 可 JSON 化 payload（统一 200 返回）
@@ -2068,7 +2501,7 @@ _GET_ROUTES: dict = {
     "/api/overview":         lambda q: overview(_acc(q)),
     "/api/nav_history":      lambda q: nav_history(_acc(q)),
     "/api/trades":           lambda q: trades(_acc(q), _qparam(q, "limit", "30", cast=int)),
-    "/api/backtest":         lambda q: backtest(_acc(q)),
+    "/api/backtest":         lambda q: backtest(_acc(q), _qparam(q, "universe", "mainboard")),
     "/api/rebalance_diff":   lambda q: rebalance_diff(_acc(q)),
     "/api/fees":             lambda q: fees(_acc(q)),
     "/api/factors":          lambda q: factor_view(_acc(q)),
@@ -2078,7 +2511,7 @@ _GET_ROUTES: dict = {
     "/api/school":           lambda q: school_data(),
     "/api/research":         lambda q: research_list(),
     "/api/research_detail":  lambda q: research_detail(_qparam(q, "name", "")),
-    "/api/strategies":       lambda q: {"accounts": [
+    "/api/strategies":       lambda q: {"default": default_account(), "accounts": [
         {"key": k, "label": v["label"], "strategy": v["group"]}
         for k, v in ACCOUNTS.items()]},
     "/api/position_alerts":  lambda q: position_alerts(_acc(q)),
@@ -2089,6 +2522,7 @@ _GET_ROUTES: dict = {
                                              _qparam(q, "days", "250", cast=int)),
     "/api/limit_watch":      lambda q: limit_watch(),
     "/api/regime":           lambda q: regime(),
+    "/api/universe_compare": lambda q: universe_compare(),
     "/api/reports":          lambda q: {"dates": reports(_acc(q))},
     "/api/calendar":        lambda q: calendar_data(_qparam(q, "month", "")),
     "/api/day_detail":     lambda q: day_detail(_qparam(q, "date", "")),
@@ -2103,24 +2537,28 @@ _GET_ROUTES: dict = {
 # POST 处理器：签名 (self, body) -> payload；审计副作用写在各自处理器里
 # （/api/run、/api/update 无条件审计，orders/* 仅成功时审计——与旧分支语义一致）
 def _post_cancel(self, body):
-    r = cancel_order(body.get("account", "large"), body.get("id"))
+    r = cancel_order(body.get("account") or default_account(), body.get("id"))
     if r.get("ok"):
         self._audit("cancel", f"{body.get('account')} #{body.get('id')}")
     return r
 
 
 def _post_cancel_batch(self, body):
-    r = cancel_orders_bulk(body.get("account", "large"),
-                           max_amount=body.get("max_amount"), ids=body.get("ids"))
-    if r.get("ok"):
+    all_pending = bool(body.get("all_pending"))
+    r = cancel_orders_bulk(body.get("account") or default_account(),
+                           max_amount=body.get("max_amount"), ids=body.get("ids"),
+                           all_pending=all_pending)
+    if r.get("ok") or all_pending:
         self._audit("cancel_batch",
-                    f"{body.get('account')} n={r.get('n')} "
+                    f"{body.get('account')} all={int(all_pending)} "
+                    f"n={r.get('n')} pending_before={r.get('pending_before')} "
+                    f"pending_after={r.get('pending_after')} "
                     f"max_amount={body.get('max_amount')}")
     return r
 
 
 def _post_add_order(self, body):
-    r = add_order(body.get("account", "large"),
+    r = add_order(body.get("account") or default_account(),
                   body.get("symbol", ""), body.get("side", "buy"),
                   body.get("qty", 0), body.get("price"))
     if r.get("ok"):

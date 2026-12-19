@@ -108,8 +108,24 @@ def main() -> None:
         raise SystemExit(f"未知策略名 {strategy!r}（合法：corrected/corrected_2f/dividend/topkdrop）"
                          "——拒绝静默 fallback，防止产物覆盖错口径存档")
     store = ParquetStore()
-    pit = universe.load_pit_constituents(index_code, store)
-    symbols = universe.pit_union_symbols(index_code, store)
+    # D-124：股票池二选一（与 05 同口径）。csi300=指数 PIT 成分；mainboard=无门槛主板全池。
+    universe_name = "csi300"
+    if "--universe" in sys.argv:
+        i = sys.argv.index("--universe")
+        universe_name = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+    if universe_name not in ("csi300", "mainboard"):
+        raise SystemExit(f"未知 --universe {universe_name!r}（合法：csi300 / mainboard）")
+    if universe_name == "mainboard":
+        pit = universe.load_mainboard_pit(store)
+        symbols = sorted(pit["symbol"].unique())
+        bench_code = "000300"
+        uni_suffix = "_mb"
+    else:
+        pit = universe.load_pit_constituents(index_code, store)
+        symbols = universe.pit_union_symbols(index_code, store)
+        bench_code = index_code
+        uni_suffix = ""
+    print(f">> 股票池[{universe_name}]：{len(symbols)} 只历史并集，基准 {bench_code}")
     div_panel = None
     if strategy == "dividend":
         div_panel = financials.load_dividend_panel(store, symbols)
@@ -117,7 +133,7 @@ def main() -> None:
     st_mode: bool | str = "today" if "--st-today" in sys.argv else True
     global _ST_FLAG
     _ST_FLAG = load_st_flag(store)
-    print(f">> 构建 PIT 因子面板（{index_code}，{len(symbols)} 只，strategy={strategy}）...")
+    print(f">> 构建 PIT 因子面板（{universe_name}，{len(symbols)} 只，strategy={strategy}）...")
     panel = build_factor_panel(store, symbols, start=START_DATE, exclude_st=st_mode,
                                pit_constituents=pit, dividend_panel=div_panel)
     _st = panel.attrs.get("st_filter") or {}
@@ -135,7 +151,7 @@ def main() -> None:
           f"{panel['symbol'].nunique()} 只，{len(panel)} 行；"
           f"价格矩阵 {prices.shape[0]}×{prices.shape[1]}（全历史口径）")
 
-    bench = get_kline(index_code, adjust="none", store=store)
+    bench = get_kline(bench_code, adjust="none", store=store)
     # D-118：基准改全收益近似（价格指数 + 2%/年股息，D-096 强制口径①）
     bench_ret = benchmark_total_return(bench.set_index("date")["close"])
 
@@ -240,7 +256,7 @@ def main() -> None:
 
     out = STORE_DIR / "walkforward_results"
     out.mkdir(parents=True, exist_ok=True)
-    suffix = {"dividend": "_div", "topkdrop": "_tk"}.get(strategy, "")
+    suffix = {"dividend": "_div", "topkdrop": "_tk"}.get(strategy, "") + uni_suffix
     fold_df.to_parquet(out / f"folds_{index_code}{suffix}.parquet", index=False)
     nav_oos.rename("nav").to_frame().to_parquet(out / f"nav_oos_{index_code}{suffix}.parquet")
 
@@ -254,6 +270,7 @@ def main() -> None:
             from src.analysis.experiments import record
             record("walkforward",
                    params={"index": index_code, "strategy": strategy,
+                           "universe": universe_name,
                            "test_years": TEST_YEARS, "grid": str(GRID)},
                    metrics={"oos_total": total, "oos_ann": ann, "oos_ir": ir,
                             "oos_mdd": mdd, "n_folds": len(folds)},

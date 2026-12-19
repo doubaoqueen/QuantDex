@@ -1,19 +1,29 @@
 <script setup>
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, inject, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { api } from '../api.js'
 
 const props = defineProps({ account: String, label: String })
+// D-121：接入 App 全局刷新心跳（15s + 顶栏「刷新」），撤掉自设的 30s 慢轮询——
+// 走势图与全页同拍更新，点「刷新」立刻重画（此前图表不跟随全局刷新，体感"不实时"）。
+const refreshTick = inject('refreshTick', null)
 const el = ref(null)
 let chart = null
-let timer = null
+let seq = 0                    // 请求序号：切账户/连点刷新并发时只认最新一次（竞态守卫）
+let lastKey = ''               // 数据指纹：没变化就不重设图表（悬停 tooltip 不闪）
 const onResize = () => chart?.resize()
 
 async function render() {
+  const my = ++seq
   try {
     const d = await api.get(`/api/nav_history?account=${props.account}`)
+    if (my !== seq) return                       // 旧响应迟到：丢弃
     const rows = d.rows || []
     if (!rows.length || !el.value) return
+    const key = [rows[0].date, rows[rows.length - 1].date, rows.length,
+                 rows[rows.length - 1].total_nav, props.account].join('|')
+    if (chart && key === lastKey) return         // 数据没变：不重设图表
+    lastKey = key
     const dates = rows.map(r => r.date)
     const base = rows[0].total_nav
     const bbase = rows.find(r => r.benchmark_nav != null)?.benchmark_nav
@@ -56,21 +66,21 @@ onMounted(async () => {
   await nextTick()
   chart = echarts.init(el.value)
   render()
-  timer = setInterval(render, 30000)
   window.addEventListener('resize', onResize)
 })
+watch(() => props.account, () => { lastKey = ''; render() })
+if (refreshTick) watch(refreshTick, render)       // 全局心跳：15s 自动 + 「刷新」手动
 onUnmounted(() => {
-  clearInterval(timer)
   window.removeEventListener('resize', onResize)
   chart?.dispose()
 })
-watch(() => props.account, render)
 </script>
 
 <template>
   <div class="qd-card qd-card--hover">
     <div class="mb-1 flex items-center justify-between">
       <span class="text-sm font-semibold">净值曲线 <span class="ml-1 text-xs font-normal text-slate-400">{{ label }} vs 沪深300</span></span>
+      <span class="text-[10.5px] text-slate-400"><span class="live-dot">●</span> 每 15 秒随全局心跳自动更新</span>
     </div>
     <div ref="el" class="h-[340px] w-full"></div>
   </div>

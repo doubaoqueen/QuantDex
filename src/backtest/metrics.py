@@ -81,9 +81,12 @@ def performance(df: pd.DataFrame, trades: pd.DataFrame | None = None,
 
     # Sortino：下行偏差用**全样本**口径（min(ret−rf,0)² 对全部 N 天取均值）——
     # D-097：旧实现只对下跌日取均值，分母被系统性**压低**（×√(下跌日/总日)<1），
-    # Sortino 因此虚高（上涨日占比越高越夸张），属自创口径。修正后与标准 Sortino
-    # 一致——数值会比旧版**高**，属口径修正，不是策略改善，勿解读为 alpha。
-    downside = np.minimum(ret - rf, 0.0)
+    # Sortino 因此虚高（上涨日占比越高越夸张），属自创口径。
+    # D-120 单位修复：rf 是**年化**值，此前直接从**日**收益里减——96% 的交易日被算成
+    # "下行"（0 < 日收益 < 1.8% 全部计入），下行波动被放大到 31.5%（合成数据实测），
+    # Sortino 被压到 0.58（正确 1.71）。现按 rf/年交易日折算日无风险利率。
+    rf_daily = rf / TRADING_DAYS_PER_YEAR
+    downside = np.minimum(ret - rf_daily, 0.0)
     downside_vol = np.sqrt((downside ** 2).mean()) * np.sqrt(TRADING_DAYS_PER_YEAR)
     sortino = (ann_return - rf) / downside_vol if downside_vol > 0 else np.nan
 

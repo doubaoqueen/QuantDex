@@ -1,0 +1,106 @@
+{
+  "updated": "2026-12-19",
+  "note": "open-loop register：未结事项/指令不靠会话记忆；日报/邮件只读展示，改状态需人工或显式更新本文件。status: open / in_progress / done。",
+  "items": [
+    {
+      "id": "OI-001",
+      "title": "合并账户指令：归档 + 报告层合并，不物理合并账本",
+      "detail": "small 12-16、large 12-17 归档；topk 默认主账户 + div 条件卫星；账本原样保留。",
+      "owner": "lead",
+      "due": "2026-12-17",
+      "status": "done",
+      "evidence": "D-129"
+    },
+    {
+      "id": "OI-002",
+      "title": "12-28 清理出池持仓 688009（topk/div）",
+      "detail": "large 的 688009/688303 随归档冻结；topk/div 按 20 日纪律在 12-28 调仓卖出 688009。",
+      "owner": "lead",
+      "due": "2026-12-28",
+      "status": "open"
+    },
+    {
+      "id": "OI-003",
+      "title": "div 去留门槛：分红覆盖≥80% + 同池对照",
+      "detail": "D-139：覆盖 87.7%≥80%、dy_ttm 63.9%；05/06 重跑+同池 EW 对照为正（2018 +2.91pp/OOS +5.36pp/2022 +14.45pp），但缺 DSR/PBO/预注册 dividend 主比较；12-28 起 div 用新数据，旧 live 记录不可混算；12-29 前补预注册网格/稳健性/容量，不据此宣布 alpha。",
+      "owner": "lead",
+      "due": "2026-12-29",
+      "status": "open"
+    },
+    {
+      "id": "OI-004",
+      "title": "12-29 第二次归因：执行/风险复核，不做 alpha 裁决",
+      "detail": "51 号传 2026-12-29；8 周≈2 独立周期，功效不足；D-010 保持长观察。",
+      "owner": "lead",
+      "due": "2026-12-29",
+      "status": "open"
+    },
+    {
+      "id": "OI-005",
+      "title": "R2 2026H2 按 ST 10% 时间线重跑/审计",
+      "detail": "D-138 已重跑：OOS 排序与结论不变（2026H2 影响≤0.06pp）；新产物 mainboard_tournament_r2_st10_20261219。",
+      "owner": "lead",
+      "due": "2027-01-09",
+      "status": "done",
+      "evidence": "D-138"
+    },
+    {
+      "id": "OI-006",
+      "title": "信息层 10 天影子期 + 金标集 + P0 事件研究",
+      "detail": "D-130 只到影子草稿；公告全文/CNINFO、金标 100、10 天人工复核、P0 尚未开始。",
+      "owner": "lead",
+      "due": "2027-01-15",
+      "status": "open"
+    },
+    {
+      "id": "OI-007",
+      "title": "Decision Brief 收尾：审批反转/未结事项/主题动作标签",
+      "detail": "D-134 接 open-loop/主题标签；D-135 服务端全部否决并回查剩余=0、UI 只在 ok 时报完成。",
+      "owner": "lead",
+      "due": "2026-12-22",
+      "status": "done",
+      "evidence": "D-134/D-135"
+    },
+    {
+      "id": "OI-008",
+      "title": "12-21 首次验证新格式日报与合并邮件实际送达",
+      "detail": "D-133/D-134/D-137 尚未经过真实 19:00 日更；检查主题动作标签、顶部「今天做什么」、同池基准、出池提示与紧凑邮件/明细链接。",
+      "owner": "lead",
+      "due": "2026-12-21",
+      "status": "open"
+    },
+    {
+      "id": "OI-009",
+      "title": "D-057 差一修复（持有天数含成交日）",
+      "detail": "已修并补测试；12-28 行为不变，保护 2027-01 下一轮。",
+      "owner": "lead",
+      "due": "2026-12-19",
+      "status": "done",
+      "evidence": "D-131"
+    },
+    {
+      "id": "OI-010",
+      "title": "12-28 真实 pending 时验证「全部否决」UI/服务端回查",
+      "detail": "D-135 单测 + D-136 历史 11-30 全链演练通过；真实 pending 首次出现在 12-28 晚；确认 ok、剩余 0、审计日志 all=1/pending_after=0。",
+      "owner": "lead",
+      "due": "2026-12-28",
+      "status": "open"
+    },
+    {
+      "id": "OI-011",
+      "title": "新股上市前 5 日无涨跌幅未建模（需上市日字段）",
+      "detail": "D-132/D-138 已知边界；当前候选池需 ~70 行历史，正常选股不命中；事件/涨停/ST 研究需补。",
+      "owner": "lead",
+      "due": "2027-01-31",
+      "status": "open"
+    },
+    {
+      "id": "OI-012",
+      "title": "001914 2019-06-06 qfq 上游锚点异常（已登记例外）",
+      "detail": "baostock qfq 10.80→9.098659 vs 东财 qfq 9.38→8.84；25 号精确例外；若重建 2019 训练段需换源。",
+      "owner": "lead",
+      "due": "2027-01-31",
+      "status": "open"
+    }
+  ]
+}

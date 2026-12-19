@@ -32,9 +32,10 @@ def _cleanup(tst_db: Path, rep_dir: Path) -> None:
 
 
 def test_auto_backfill_recreates_deleted_day():
-    src_db = STORE_DIR / "sim" / "ledger.sqlite"
+    # D-129：large 已归档，不再随日更推进；用当前主账户 topk 做自动补流水回归。
+    src_db = STORE_DIR / "sim" / "ledger_topk.sqlite"
     tst_db = STORE_DIR / "sim" / "ledger_autotest.sqlite"
-    rep_dir = STORE_DIR / "reports" / "autotest_large"
+    rep_dir = STORE_DIR / "reports" / "autotest_topk"
     shutil.copy(src_db, tst_db)
 
     con = sqlite3.connect(f"file:{tst_db}?mode=ro", uri=True)
@@ -67,10 +68,10 @@ def test_auto_backfill_recreates_deleted_day():
         for d in miss:                      # 缺口日逐日重放（面板截断到当日）
             sub = panel[panel["date"] <= d]
             rb = run_pipeline(capital=1_000_000.0, push=False, db_path=tst_db,
-                              label="autotest_large", strategy="corrected", _panel=sub)
+                              label="autotest_topk", strategy="topkdrop", _panel=sub)
             assert rb["date"] == str(d.date())
         r = run_pipeline(capital=1_000_000.0, push=False, db_path=tst_db,
-                         label="autotest_large", strategy="corrected", _panel=panel)
+                         label="autotest_topk", strategy="topkdrop", _panel=panel)
         assert r["date"] == last_day
 
         con = sqlite3.connect(f"file:{tst_db}?mode=ro", uri=True)

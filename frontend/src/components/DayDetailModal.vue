@@ -1,5 +1,5 @@
 <script setup>
-// 当日账户全景弹窗（D-103）：点日历某天 → 该日四账户的净值/收益/持仓/成交/日报。
+// 当日账户全景弹窗（D-103）：点日历某天 → 该日全部账户的净值/收益/持仓/成交/日报。
 // 数据来自账本快照（按当日收盘价），缺口日如实显示"该账户当日无快照"。
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, fmt } from '../api.js'
@@ -21,7 +21,10 @@ async function load() {
   try {
     data.value = await api.get(`/api/day_detail?date=${props.req}`)
     if (data.value && data.value.error) err.value = data.value.error
-    else acc.value = data.value.accounts?.[0]?.key || 'large'
+    else {
+      const accts = data.value.accounts || []
+      acc.value = (accts.find(a => !a.archived) || accts[0])?.key || ''
+    }
   } catch (e) { err.value = `加载失败：${e.message}` }
   loading.value = false
 }
@@ -67,12 +70,18 @@ function sideCls(s) { return s === 'buy' ? 'text-red-600' : 'text-emerald-600' }
                     class="rounded-lg border p-2.5 text-left transition"
                     :class="a.key === acc ? 'border-sky-400 bg-sky-50' : 'border-slate-200 hover:border-slate-300'"
                     @click="acc = a.key; showReport = false">
-              <div class="text-xs text-slate-500">{{ a.label }}</div>
+              <div class="text-xs text-slate-500">
+                {{ a.label }}
+                <span v-if="a.archived" class="ml-1 rounded bg-slate-100 px-1 text-[10px] text-slate-500">已归档</span>
+              </div>
               <div v-if="a.nav != null" class="mt-0.5 text-sm font-bold tabular">
                 {{ fmt.n(a.nav, 2) }}
                 <span class="text-[11px] font-semibold" :class="fmt.signCls(a.day_ret)">
                   {{ a.day_ret != null ? fmt.pct(a.day_ret) : '-' }}
                 </span>
+              </div>
+              <div v-else-if="a.archived" class="mt-0.5 text-sm font-semibold text-slate-400">
+                已归档（{{ a.archived_at || '—' }}）
               </div>
               <div v-else class="mt-0.5 text-sm font-semibold text-orange-600">当日无快照</div>
               <div class="text-[11px] text-slate-400">
@@ -84,7 +93,11 @@ function sideCls(s) { return s === 'buy' ? 'text-red-600' : 'text-emerald-600' }
 
           <div class="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
             <template v-if="cur">
-              <div v-if="cur.nav == null" class="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-700">
+              <div v-if="cur.nav == null && cur.archived"
+                   class="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-500">
+                该账户已于 {{ cur.archived_at || '—' }} 归档，{{ req }} 之后不再生成快照与日报。
+              </div>
+              <div v-else-if="cur.nav == null" class="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-700">
                 该账户 {{ req }} 没有账本快照——若为交易日，这是缺口日（D-102 自动补流水会在下次日更时追平）。
               </div>
               <template v-else>

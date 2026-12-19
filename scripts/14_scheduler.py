@@ -7,7 +7,7 @@ Python 原生定时调度器（APScheduler，常驻进程）。
 
 每天 19:00（Asia/Shanghai）执行：
   1) scripts/02b_update_pit.py        更新 PIT 全部成员行情（东财，禁用新浪降级）
-  2) scripts/10_daily_run.py --skip-update   四个影子账户 + 合并日报 + 邮件
+  2) scripts/10_daily_run.py --skip-update   启用的影子账户 + 合并日报 + 邮件
 
 用法：
   python scripts/14_scheduler.py                  # 常驻（Ctrl+C 退出）；启动时若今天该跑还没跑，会立即补跑
@@ -31,7 +31,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
 LOG = ROOT / "data" / "store" / "logs" / "scheduler.log"
 REPORTS = ROOT / "data" / "store" / "reports"
-ACCOUNTS = ("large", "small", "div", "topk")
+sys.path.insert(0, str(ROOT))
+from src.strategies.registry import enabled_accounts  # noqa: E402
+
+ACCOUNTS = tuple(enabled_accounts().keys())
 
 
 def _log(msg: str) -> None:

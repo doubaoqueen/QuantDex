@@ -305,19 +305,20 @@ def test_small_account_budget_counts_holdings():
 
 
 def test_held_trading_days_and_cadence():
-    """D-057：账户按自己的持有天数调仓，不满 rebalance 天不得再换仓。
+    """D-057/D-131：账户按自己的持有天数调仓；成交日算第 1 天（含成交日）。
 
     事故：账户 10-20 半路建仓，11-02 是全局调仓日 → 只持有 9 个交易日就整仓换一遍。
+    D-131：旧口径排除成交日，导致 T+1 成交后下一个排程日只数到 19 天、再顺延一整格。
     """
     from src.live.pipeline import _held_trading_days
 
     cal = pd.date_range("2026-10-19", periods=12, freq="B")   # 12 个工作日
     assert _held_trading_days(cal, None, cal[-1]) is None      # 从未成交 → 无节奏约束
     held = _held_trading_days(cal, "2026-10-20", pd.Timestamp("2026-10-30"))
-    assert held == 8, held                                     # 10-21..10-30 共 8 个交易日
+    assert held == 9, held                                     # 10-20..10-30 共 9 个交易日（含成交日）
     assert held < 20                                           # 不满 20 天 → 不应调仓
     full = _held_trading_days(cal, "2026-10-19", cal[-1])
-    assert full == 11, full                                    # 含 latest、不含成交当日
+    assert full == 12, full                                    # 含成交当日与 latest
 
 
 def test_replay_excludes_same_day_fills():

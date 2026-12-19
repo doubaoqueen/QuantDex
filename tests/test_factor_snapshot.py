@@ -9,6 +9,7 @@
 import shutil
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -119,6 +120,21 @@ def test_snapshot_wide_dy_ttm_empty_semantics():
     snap = factor_snapshot_wide(list(frames), store=store)
     assert "dy_ttm" in snap.columns
     assert snap["dy_ttm"].isna().all(), "无分红数据时 dy_ttm 全 NaN（红利账户按 >0 过滤）"
+
+
+def test_snapshot_ignores_dividend_symbols_outside_snapshot():
+    """D-139：分红表含快照外标的（已退市/无行情）时，快照不能因 KeyError 整体失败。"""
+    frames = _synthetic_frames()
+    store = _FakeStore({f"daily/{s}__qfq": v for s, v in frames.items()})
+    div = pd.DataFrame({
+        "symbol": ["600000", "999999"],
+        "date": [DATES[-10], DATES[-10]],
+        "dividend": [1.0, 2.0],
+    })
+    with patch("src.data.financials.load_dividend_panel", return_value=div):
+        snap = factor_snapshot_wide(list(frames), store=store)
+    assert "999999" not in snap.index
+    assert snap.loc["600000", "dy_ttm"] > 0
 
 
 def test_snapshot_cache_roundtrip():

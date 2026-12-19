@@ -9,6 +9,7 @@ D-062 修复"存在即跳过"：分红表停更会让 dy_ttm 因子（红利账�
   · 零分红记录且 180 天未抓 → 再核查（公司可能开始分红）。
 用法：
     python scripts/12_fetch_dividends.py            # 保鲜刷新（缺+过期）
+    python scripts/12_fetch_dividends.py --mainboard  # 主板全池（D-125，约 2 小时）
     python scripts/12_fetch_dividends.py 50         # 只跑前 50 只（调试）
 输出：data/store/fin_bs/{code}__dividend.parquet
 """
@@ -51,7 +52,11 @@ def _needs_refresh(sym: str) -> tuple[bool, str]:
 
 def main() -> None:
     store = ParquetStore()
-    symbols = universe.pit_union_symbols("000300", store)
+    # D-125：实盘切主板池后，红利策略需要 00/60 全池的分红（此前只有沪深300 池）。
+    if "--mainboard" in sys.argv:
+        symbols = universe.mainboard_symbols(store)
+    else:
+        symbols = universe.pit_union_symbols("000300", store)
     limit = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
     force = "--force" in sys.argv                    # 2018 年段补全必须强制重抓（保鲜会跳过新鲜文件）
     if limit:

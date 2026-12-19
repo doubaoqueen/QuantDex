@@ -48,20 +48,22 @@ def test_extract_trades_fractional():
     assert tr.iloc[0]["holding_days"] == 3 and tr.iloc[1]["holding_days"] == 1
 
 
-# ③ Sortino：全样本下行偏差（D-097：旧口径只算下跌日，分母被抬高）
+# ③ Sortino：全样本下行偏差（D-097）+ **日无风险利率单位**（D-120：rf 是年化值，
+#    此前直接从日收益里减，96% 的交易日被算成"下行"，Sortino 被压到正确值的 1/3）
 def test_sortino_full_sample():
     rets = pd.Series([0.01] * 19 + [-0.10])             # 19 涨 1 跳水（年化为正，比较方向才成立）
     df = pd.DataFrame({"nav": (1 + rets).cumprod(),
                        "strat_ret_net": rets, "ret": rets})
     res = performance(df, trades=pd.DataFrame())   # 跳过 extract_trades（无 position 列）
     rf = 0.018
-    expected_dv = np.sqrt((np.minimum(rets - rf, 0.0) ** 2).mean()) * np.sqrt(250)
+    rf_daily = rf / 250
+    expected_dv = np.sqrt((np.minimum(rets - rf_daily, 0.0) ** 2).mean()) * np.sqrt(250)
     expected_sortino = (res["年化收益率"] - rf) / expected_dv
-    assert np.isclose(res["Sortino比率"], expected_sortino), "Sortino 必须等于全样本下行偏差口径"
+    assert np.isclose(res["Sortino比率"], expected_sortino), "Sortino 必须等于全样本下行偏差口径（日 rf）"
+    # 只有真实下跌日进分母：20 天里仅 1 天（D-120 前 19 天 0<ret<1.8% 也被算进去）
+    assert expected_dv < 0.10 * np.sqrt(250) + 1e-9, "下行波动应仅由真实下跌日贡献"
     old_dv = np.sqrt((rets[rets < 0] ** 2).mean()) * np.sqrt(250)
-    # 方向实锤（体检刀②方向说反）：旧口径分母被压低（×√(下跌日/总日)<1）→ 旧 Sortino 虚高
-    assert expected_dv < old_dv, "全样本口径分母必须小于只算下跌日的旧口径"
-    assert res["Sortino比率"] > (res["年化收益率"] - rf) / old_dv, "修正后 Sortino 必须高于旧虚高口径"
+    assert np.isclose(expected_dv, old_dv), "日 rf 口径下全样本 = 只算下跌日（无 0~rf 假下行）"
 
 
 # ④ dy 真实价分母：复权因子序列 + 公式

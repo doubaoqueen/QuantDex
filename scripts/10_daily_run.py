@@ -2,18 +2,17 @@
 每日一键：更新 PIT 历史成员行情 → 5 分钟线增量（D-060）→ 影子盘流水线
 （账户由注册表驱动，D-039）→ 数字/价格质检（D-059）→ 合并日报邮件。
 
-账户：
+账户（由 src/strategies/registry.py 驱动，D-039；D-128 起只启用 large + div）：
   - large：100 万虚拟，现行策略（低换手+低波+反转 Top50 等权）
-  - small：2000 元虚拟，整手小组合（最多 3 只），实盘建仓模拟
   - div  ：100 万虚拟，红利版（低换手+低波+股息率，D-027）——与现行策略并行对比
-  - topk ：100 万虚拟，TopkDropout 换手机制（同 corrected 因子，D-031）——换手 A/B
-邮件：四账户合并为一封（含账户速览，D-030）；同一交易日只推一次（D-029）。
+  - small / topk：已停用归档（历史账本/报告保留，不再每日运行）
+邮件：启用账户合并为一封（含账户速览，D-030）；同一交易日只推一次（D-029）。
 退出码：0 正常；2 邮件推送失败；3 拿不到流水线锁；4 账本自检异常（D-059）；
 5 质检/维护异常——数字审计/价格完整性/分红刷新/因子监控 FAIL（D-059/D-062），
 计划任务/调度器据此告警。
 
 用法：
-    python scripts/10_daily_run.py                 # 完整每日流程（四账户 + 一封合并邮件）
+    python scripts/10_daily_run.py                 # 完整每日流程（启用账户 + 一封合并邮件）
     python scripts/10_daily_run.py --no-push        # 不发送邮件
     python scripts/10_daily_run.py --dry-push       # 只构建邮件正文、不发送（验证推送分支用）
     python scripts/10_daily_run.py --skip-audit     # 跳过 19/25 质检（调试用）
@@ -129,7 +128,9 @@ def main() -> None:
 
     push = "--no-push" not in sys.argv
     store = ParquetStore()
-    symbols = universe.pit_union_symbols("000300", store)
+    # D-125（用户裁决 2026-12-08）：日常链与实盘选股统一切到无门槛主板池（00/60）。
+    # 旧口径 pit_union_symbols("000300") 含创业板/科创板，用户买不了。
+    symbols = universe.mainboard_symbols(store)
     if "--skip-update" not in sys.argv:
         source = os.environ.get("QUANTDEX_SOURCE", "bs")
         allow_sina = os.environ.get("QUANTDEX_SINA_FALLBACK", "0") == "1"
@@ -158,7 +159,7 @@ def main() -> None:
     # （原逐只循环 949 只 ≈5~10s；预计算后交互 <0.1s，且与股票池规模解耦）。
     try:
         from src.analysis.factors import get_factor_snapshot
-        snap = get_factor_snapshot(symbols, store=store)
+        snap = get_factor_snapshot(symbols, store=store, cache_key="mainboard")
         print(f">> 候选池快照就绪：{len(snap)} 只（as_of {snap.attrs.get('as_of')}）")
     except Exception as e:  # noqa: BLE001  预计算失败不阻断日更（Web 端会现算兜底）
         print(f"[snapshot] 预计算失败（不影响流水线，Web 端现算兜底）: {e}")
@@ -168,14 +169,17 @@ def main() -> None:
     from src.live.pipeline import _load_panel
     from src.strategies.registry import enabled_accounts
     results = []
+    rebalance_hits: list[dict] = []     # D-127：哪些账户今天真的到了换手日
     backfilled: list[str] = []          # D-102：本次自动补回的交易日
+    backfill_rebalance: list[str] = []  # D-127：补回的交易日里也有换手日
     _panels: dict = {}                  # 面板按策略缓存（corrected/topk 同源）
 
     def _panel_for(strategy: str):
         k = "dividend" if strategy == "dividend" else "base"
         if k not in _panels:
             _panels[k] = _load_panel(store, "000300",
-                                       with_dividend=(k == "dividend"))
+                                       with_dividend=(k == "dividend"),
+                                       universe_name="mainboard")
         return _panels[k]
 
     for key, cfg in enabled_accounts().items():
@@ -206,9 +210,12 @@ def main() -> None:
                         capital=cfg["capital"], push=False,
                         db_path=STORE_DIR / "sim" / cfg["ledger"],
                         label=cfg["reports"], strategy=cfg["strategy"],
-                        max_positions=cfg["max_positions"], _panel=sub)
+                        max_positions=cfg["max_positions"], _panel=sub,
+                        universe="mainboard")
                     if rb.get("date"):
                         backfilled.append(f"{key} {rb['date']}")
+                        if rb.get("rebalance_day"):
+                            backfill_rebalance.append(f"{key} {rb['date']}")
                         print(f">> [auto-backfill] {key} 补跑 {rb['date']}"
                               f"（nav {rb.get('nav') or float('nan'):,.2f}）")
         except Exception as e:  # noqa: BLE001  补跑失败不拦最新日；缺口守卫会兜底告警
@@ -220,14 +227,22 @@ def main() -> None:
                              db_path=STORE_DIR / "sim" / cfg["ledger"],
                              label=cfg["reports"], strategy=cfg["strategy"],
                              max_positions=cfg["max_positions"],
+                             universe="mainboard",
                              _panel=_panel_for(cfg["strategy"]))
-        except Exception as e:  # noqa: BLE001  R3-25：单账户失败不拖垮其余账户与合并邮件
+        except Exception as e:  # noqa: BLE001
+            # R3-25：单账户失败不拖垮其余账户与合并邮件
             import traceback
             traceback.print_exc()
             r = {"date": None, "new_report": False, "nav": None,
                  "day_ret": None, "cum_ret": None,
                  "report_text": f"# 账户 {key} 流水线失败：{e}"}
         results.append((cfg["group"], r))
+        if isinstance(r, dict) and r.get("rebalance_day"):
+            rebalance_hits.append({
+                "label": cfg["label"],
+                "orders": int(r.get("orders_submitted") or 0),
+                "pending": int(r.get("pending") or 0),
+            })
 
     # D-101：账本缺口守卫——交易日有行情但没快照（任务未触发/被静默跳过），
     # 当晚就必须看见，不能再等净值曲线出空洞（11-23 教训）
@@ -276,7 +291,7 @@ def main() -> None:
                 audit_bad = True
                 print(">> [monitor] 在用因子出现衰减预警，详见上方输出")
 
-    # 合并日报：四账户一封邮件（D-030/D-031）；沿用 D-029 去重——全部账户都推送过则跳过。
+    # 合并日报：启用账户一封邮件（D-030/D-031）；沿用 D-029 去重——全部账户都推送过则跳过。
     # D-062：发送失败落标记（.combine_send_failed），重跑时不再被"都已推送过"挡住
     combine_fail = STORE_DIR / "reports" / ".combine_send_failed"
     if push:
@@ -290,24 +305,47 @@ def main() -> None:
             day = next((r.get("date") for _, r in results if r.get("date")), None)
             body = combine_reports(day, [
                 {"title": t, "text": r["report_text"], "nav": r["nav"],
-                 "day_ret": r.get("day_ret"), "cum_ret": r.get("cum_ret")}
+                 "day_ret": r.get("day_ret"), "cum_ret": r.get("cum_ret"),
+                 "brief": r.get("brief")}
                 for t, r in results])
             if backfilled:   # D-102：补回的日子写进邮件正文，收件人一眼可见
-                body = ("> ⚠️ 本次运行自动补回缺失交易日：" + "、".join(backfilled) +
+                backfill_txt = "、".join(backfilled)
+                if backfill_rebalance:
+                    backfill_txt += "（含调仓日：" + "、".join(backfill_rebalance) + "）"
+                body = ("> ⚠️ 本次运行自动补回缺失交易日：" + backfill_txt +
                         "（按各日收盘价重估，含当日撮合）\n\n" + body)
+            if rebalance_hits:
+                # D-127：换手日提醒必须出现在邮件正文顶部（摘要之外），
+                # 标题也会带【调仓日】——此前只埋在单账户明细里，等于没提醒。
+                hits_txt = "、".join(
+                    (f"{h['label']} {h['orders']} 笔待审批" if h["orders"]
+                     else f"{h['label']} {h['pending']} 笔待审批" if h["pending"]
+                     else f"{h['label']}（本次无需下单）")
+                    for h in rebalance_hits)
+                notice = (f"> 📋 调仓日提醒（{day}）：{hits_txt}。"
+                          "请到控制台「调仓审批」确认；不否决 = 默认下一交易日开盘执行。")
+                first, _, rest = body.partition("\n")
+                body = f"{first}\n\n{notice}\n\n{rest.lstrip()}"
             if not is_configured():
                 print("\n>> SMTP 未配置，跳过合并日报推送")
             elif "--dry-push" in sys.argv:
                 # 只构建正文不发送：用于验证推送分支（不惊动收件箱）
                 print(body[:600])
             else:
+                # D-127/D-134：主题直接表达动作，收件人不开邮件就知道要不要处理
                 subj = f"QuantDex 影子盘日报 {day}"
+                any_pending = any(int(r.get("pending") or 0) > 0 for _, r in results)
+                if rebalance_hits or backfill_rebalance:
+                    subj = ("【调仓日】" + ("[需审批] " if any_pending else "[无需操作] ")
+                            + subj)
+                else:
+                    subj = ("[需审批] " if any_pending else "[无需操作] ") + subj
                 if check_bad:
-                    subj = f"⚠️自检异常 {subj}"
+                    subj = f"⚠️[自检异常] {subj}"
                 elif audit_bad:
-                    subj = f"⚠️审计异常 {subj}"
+                    subj = f"⚠️[审计异常] {subj}"
                 elif ledger_gaps:
-                    subj = f"⚠️账本缺口 {subj}"
+                    subj = f"⚠️[账本缺口] {subj}"
                 ok = send_report(subj, body)
                 if ok:
                     combine_fail.unlink(missing_ok=True)

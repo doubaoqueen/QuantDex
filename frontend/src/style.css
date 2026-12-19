@@ -119,6 +119,14 @@
 }
 
 /* ---- 返回顶部胶囊（长页交互反馈包） ---- */
+/* D-126：涨跌停三池分页按钮（每列独立翻页，不再用"还有 N 只…"省略） */
+.qd-page-btn {
+  padding: 2px 8px; border-radius: 8px; background: #f1f5f9; color: #475569;
+  transition: background 0.15s ease;
+}
+.qd-page-btn:hover:not(:disabled) { background: #e2e8f0; }
+.qd-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
 .qd-top-btn {
   position: fixed;
   right: 1.5rem;

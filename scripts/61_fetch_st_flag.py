@@ -38,14 +38,25 @@ def main() -> None:
         sys.exit(3)
 
     store = ParquetStore()
-    symbols = universe.pit_union_symbols("000300", store)
-    if "--zz500" in sys.argv:
-        symbols = sorted(set(symbols) | set(universe.pit_union_symbols("000905", store)))
+    if "--mainboard" in sys.argv:
+        # D-124：无门槛主板全池（3490 只，含退市）——单进程约 3 小时，建议配 --processes
+        symbols = universe.mainboard_symbols(store)
+    else:
+        symbols = universe.pit_union_symbols("000300", store)
+        if "--zz500" in sys.argv:
+            symbols = sorted(set(symbols) | set(universe.pit_union_symbols("000905", store)))
     limit = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
     if limit:
         symbols = symbols[:limit]
-    print(f">> 按日 ST 标记表：{len(symbols)} 只（baostock isST，断点续抓）", flush=True)
-    st = universe.update_st_flag(symbols, store=store)
+    processes = 1
+    if "--processes" in sys.argv:
+        processes = int(sys.argv[sys.argv.index("--processes") + 1])
+    print(f">> 按日 ST 标记表：{len(symbols)} 只（baostock isST，断点续抓，"
+          f"进程 {processes}）", flush=True)
+    if processes > 1:
+        st = universe.update_st_flag_parallel(symbols, store=store, processes=processes)
+    else:
+        st = universe.update_st_flag(symbols, store=store)
     flag = store.read_or_empty("meta", universe.ST_FLAG_NAME)
     span = (f"{flag['date'].min().date()} ~ {flag['date'].max().date()}" if len(flag) else "空")
     print(f">> 完成：新抓 {st['updated']}、已最新 {st['uptodate']}、无记录 {st['empty']}、"

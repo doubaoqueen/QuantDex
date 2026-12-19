@@ -99,7 +99,7 @@ onUnmounted(() => { window.removeEventListener('keydown', onKey); chart?.dispose
         <template v-else-if="detail">
           <div ref="chartEl" class="h-[300px] w-full"></div>
           <div class="mt-1 text-[11px] text-slate-400">
-            近 {{ detail.dates.length }} 个交易日收盘价（前复权）<template v-if="detail.held_since"> · 浅红区间 = 当前持有期</template>
+            近 {{ detail.dates.length }} 个交易日收盘价（前复权）<template v-if="detail.held_since"> · 浅红区间 = 当前持有期</template><template v-if="detail.as_of"> · <span class="text-amber-700">仓库数据截至 {{ detail.as_of }}（实时拉取失败）</span></template>
           </div>
         </template>
       </div>

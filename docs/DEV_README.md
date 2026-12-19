@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="QuantDex logo" width="110">
+</p>
+
 # QuantDex 开发者参考（DEV_README）
 
 > 面向：维护者 / 想深入数据口径与研究结论的量化开发者。
@@ -24,7 +28,7 @@ QuantDex/
 │       ├── meta/                 # 列表、日历、PIT 成分、行业等
 │       ├── valuation/ financials/ moneyflow/ macro/
 │       ├── factor_results/ portfolio_results/ walkforward_results/
-│       ├── reports/{large,small,div,topk}/         # 影子盘日报（Markdown）
+│       ├── reports/{div,topk}/                     # 当前启用账户日报；large/small 为 D-128/D-129 归档历史
 │       ├── sim/                  # 影子盘 SQLite 账本（不入 git）
 │       └── registry.parquet      # 数据注册表
 ├── src/

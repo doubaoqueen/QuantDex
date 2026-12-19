@@ -341,3 +341,137 @@ def update_st_flag(symbols, store: ParquetStore | None = None,
             log(f"   进度 {i}/{len(symbols)} | 已抓 {stats['updated']} | 表内 {stats['rows']} 行")
     _flush()
     return stats
+
+# ---------------------------------------------------------------- 无门槛主板池（D-124）
+# 用户 2026-12-07 指认：项目从 D-028 起用"沪深300"当股票池，长期被误读成
+# "沪深两市 300 只"——实际沪深300 只是指数成分（且含创业板/科创板），
+# 与"我能买什么"是两件事。开户门槛决定可买范围：
+#   主板（沪 600/601/603/605、深 000/001/002/003）：无资产门槛 ← 本池
+#   创业板 300/301：10 万资产 + 2 年交易经验
+#   科创板 688/689：50 万资产 + 2 年交易经验
+#   北交所 4xx/8xx：50 万资产 + 2 年交易经验
+#   沪 B 900 / 深 B 200：外币账户
+# 结论：无门槛 = 沪深主板。池子按 IPO/退市日做 point-in-time，含已退市股
+# （bs_securities 的 out_date 非空，296 只）——不漏掉"当年能买、后来退市"的标的，
+# 否则又是幸存者偏差（D-110 教训：验收基准必须干净锚）。
+MAINBOARD_PREFIXES = ("600", "601", "603", "605", "000", "001", "002", "003")
+MAINBOARD_BOARD_LABEL = {"sh_main": "沪主板", "sz_main": "深主板"}
+
+
+def mainboard_board(symbol: str) -> str | None:
+    """证券代码 → 板块标签（仅无门槛主板返回非 None）。"""
+    s = normalize_code(symbol)
+    if s.startswith(("600", "601", "603", "605")):
+        return "sh_main"
+    if s.startswith(("000", "001", "002", "003")):
+        return "sz_main"
+    return None
+
+
+def load_mainboard_pit(store: ParquetStore | None = None) -> pd.DataFrame:
+    """无门槛主板池的 point-in-time 表：symbol, name, in_date(上市), out_date(退市)。
+
+    数据源 meta/bs_securities（baostock 全量证券，含退市股）。
+    判定某日可买：in_date <= date < out_date（out_date 为空=至今在市）。
+    与 load_pit_constituents 同 schema，可直接喂 build_factor_panel(pit_constituents=…)。
+
+    边界处理：
+      - ipo_date 缺失的标的一律剔除（无法判定何时可买，宁可少不可错）；
+      - 上市日在今天的标的保留（当天数据为空，因子自然进不来）；
+      - 退市日在未来的按在市处理。
+    """
+    store = store or ParquetStore()
+    bs = store.read_or_empty("meta", "bs_securities")
+    if bs.empty:
+        raise FileNotFoundError(
+            "meta/bs_securities 不存在——请先运行 scripts/01_init_universe.py")
+    df = bs[pd.to_numeric(bs["bs_type"], errors="coerce") == 1].copy()
+    df["symbol"] = df["symbol"].astype(str).str.zfill(6)
+    df = df[df["symbol"].map(mainboard_board).notna()].copy()
+    df["in_date"] = pd.to_datetime(df["ipo_date"], errors="coerce")
+    df["out_date"] = pd.to_datetime(df["out_date"], errors="coerce")
+    df = df[df["in_date"].notna()]
+    df = df[["symbol", "name", "in_date", "out_date"]].drop_duplicates("symbol")
+    return df.sort_values("symbol").reset_index(drop=True)
+
+
+def mainboard_symbols(store: ParquetStore | None = None,
+                      include_delisted: bool = True) -> list[str]:
+    """主板池并集（含已退市，消除幸存者偏差）。"""
+    pit = load_mainboard_pit(store)
+    if not include_delisted:
+        pit = pit[pit["out_date"].isna()]
+    return sorted(pit["symbol"].unique().tolist())
+
+def _fetch_st_task(args):
+    """进程池任务：单个标的的 isST 抓取（子进程独立 baostock 登录）。"""
+    code, since = args
+    try:
+        return code, fetch_st_flag(code, start=since)
+    except Exception as e:  # noqa: BLE001  单只失败不拖垮批次
+        return code, e
+
+
+def update_st_flag_parallel(symbols, store: ParquetStore | None = None,
+                            processes: int = 8, start: str = ST_FLAG_START,
+                            checkpoint: int = 200, log=print) -> dict:
+    """多进程版按日 ST 回填（D-124）。
+
+    为什么需要：baostock 单连接必须串行（sources._bs_lock），主板全池 3490 只
+    单进程实测约 3.4 秒/只 ≈ 3 小时；进程级并行（每进程独立登录）把墙钟时间
+    压到十几分钟。子进程只抓取、不落盘；父进程汇总后**原子整表写**——避免
+    多进程同时覆盖 meta/st_flag（D-118 已有事故：两次启动后 2.4M 行表被写坏）。
+    """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    store = store or ParquetStore()
+    old = store.read_or_empty("meta", ST_FLAG_NAME)
+    last = (old.groupby("symbol")["date"].max() if len(old)
+            else pd.Series(dtype="datetime64[ns]"))
+    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+    tasks = []
+    stats = {"updated": 0, "uptodate": 0, "empty": 0, "failed": [], "rows": int(len(old))}
+    for sym in symbols:
+        code = normalize_code(str(sym))
+        since = ((pd.Timestamp(last[code]) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+                 if code in last.index else start)
+        if since > today:
+            stats["uptodate"] += 1
+            continue
+        tasks.append((code, since))
+    log(f"   待抓 {len(tasks)} 只（已最新 {stats['uptodate']}），进程数 {processes}")
+
+    fetched: list[pd.DataFrame] = []
+
+    def _flush() -> None:
+        if not fetched:
+            return
+        new = pd.concat(fetched, ignore_index=True)
+        merged = (new if old.empty
+                  else pd.concat([old[~old["symbol"].isin(new["symbol"])], new],
+                                 ignore_index=True))
+        merged = merged.sort_values(["symbol", "date"]).reset_index(drop=True)
+        store.write_atomic(merged, "meta", ST_FLAG_NAME,
+                           source="baostock/isST", date_col="date")
+        stats["rows"] = int(len(merged))
+
+    done = 0
+    with ProcessPoolExecutor(max_workers=max(1, processes)) as ex:
+        futures = [ex.submit(_fetch_st_task, t) for t in tasks]
+        for fut in as_completed(futures):
+            code, res = fut.result()
+            done += 1
+            if isinstance(res, Exception):
+                stats["failed"].append((code, str(res)[:80]))
+            elif res is None or len(res) == 0:
+                stats["empty"] += 1
+            else:
+                fetched.append(res)
+                stats["updated"] += 1
+            if done % checkpoint == 0:
+                _flush()
+                log(f"   进度 {done}/{len(tasks)} | 已抓 {stats['updated']} | 表内 {stats['rows']:,} 行")
+    _flush()
+    return stats
+
+

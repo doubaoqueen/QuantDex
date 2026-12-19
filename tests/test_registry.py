@@ -3,7 +3,13 @@ import importlib.util
 import sys
 from pathlib import Path
 
-from src.strategies.registry import STRATEGIES, enabled_accounts
+from src.strategies.registry import (
+    STRATEGIES,
+    all_accounts,
+    archived_accounts,
+    default_account,
+    enabled_accounts,
+)
 
 
 def _load_webapp():
@@ -25,6 +31,17 @@ def test_registry_schema_complete():
             assert field in c, f"{k} 缺字段 {field}"
         assert c["ledger"].endswith(".sqlite")
         assert c["backtest_suffix"] in ("", "_div", "_tk")
+
+
+def test_d129_accounts_after_large_archive():
+    """D-128/D-129：small/large 归档；topk（默认主账户）+ div（条件）启用。"""
+    assert list(enabled_accounts().keys()) == ["div", "topk"]
+    assert STRATEGIES["small"]["enabled"] is False
+    assert STRATEGIES["large"]["enabled"] is False
+    assert STRATEGIES["topk"]["enabled"] is True
+    assert set(archived_accounts()) == {"large", "small"}
+    assert set(all_accounts()) == {"large", "small", "div", "topk"}
+    assert default_account() == "topk"
 
 
 def test_webapp_accounts_match_registry():

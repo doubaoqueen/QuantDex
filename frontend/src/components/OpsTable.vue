@@ -1,13 +1,13 @@
 <script setup>
 import { fmt } from '../api.js'
-defineProps({ rows: Array, account: String })
+defineProps({ rows: Array, account: String, accountLabel: String })
 </script>
 
 <template>
   <div class="qd-card qd-card--hover">
     <div class="mb-2 flex items-center gap-2">
       <span class="text-sm font-semibold">每日操作记录</span>
-      <span class="text-xs text-slate-400">一天一条 · {{ account === 'large' ? '大账户' : '小账户' }}</span>
+      <span class="text-xs text-slate-400">一天一条 · {{ accountLabel || account }}</span>
     </div>
     <div class="max-h-[180px] overflow-auto">
       <table class="w-full text-xs">
