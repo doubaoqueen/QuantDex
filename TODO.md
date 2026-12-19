@@ -21,6 +21,8 @@
 - [x] **主板分红补全（D-139）**：`12 --mainboard` 3490 只刷新 2722/跳过 768/失败 0；文件覆盖 3078/3490=88.2%、R2 窗口 87.68%≥80%；补全后 25 号扫出 6 只主板非300 qfq 断点，5 只重抓修复；001914 2019-06-06 为 baostock 上游异常，登记精确例外；`64` 日更加主板 qfq 护栏；`25` exit 0
 - [x] **div 补数后证据（D-139）**：dy_ttm 快照刷新 2175/3403=63.9%（原 18.0%）；05 全样本 +94.09%/MDD -30.52%（旧 +106.36%/-27.42%，补全后变弱但为正）；06 OOS +218.37%/年化 16.17%/MDD -18.08%/IR 0.57；同池 EW 超额：2018 +2.91pp、OOS +5.36pp、2022-2026 +14.45pp/年
 - [ ] **div 去留裁决（OI-003）**：数据门槛已过、同池对照为正，但缺 DSR/PBO/预注册 dividend 网格/容量；12-29 前完成独立预注册比较；不据此宣布 alpha；当前保留为条件卫星
+- [x] **Hermes 市场调查员化（D-140）**：SOUL 重写（独立 A 股市场调查员，非 QuantDex 寄生接口）；新增 market-investigator 技能；quantdex-research 改为数据查询手册；8 个市场调查只读 MCP（quote/intraday/daily/dossier/news/notices/financials/overview）→ 16 工具；启用 web/memory/session_search；实测 601825 行情/分时/日线/公告/财务；测试 4/4 + 6/6
+- [ ] **12-21 一手股票观察**：等用户给代码/成本/规则；建 Hermes cron `*/10` 盘中 + 14:45 可执行决策 + 15:05 复盘；qwen4 启动/对话实测待 19:00 日更后
 - [x] **Decision Brief v2（D-133）**：顶部动作/截止/默认/下一动作 + 同池 EW/沪深300全收益近似 + 仓位/现金/回撤/日1σ + 出池持仓（688009 待清理）；合并邮件顶部"今日动作"；新增 `test_decision_brief` 5/5；明细保留在下方
 - [x] **Decision Brief 收尾（D-134）**：主题动作标签（【调仓日】[需审批]/[无需操作]、[无需操作]、⚠️[自检异常]/[审计异常]/[账本缺口]）；`config/open_items.json` open-loop 未结事项进日报/邮件；系统状态加持仓预警/拒单；自检失败动作=先核对账本；D-127 主题断言更新
 - [x] **审批反转修复（D-135）**：`cancel_orders_bulk(all_pending=True)` 服务端重查全部 pending、`BEGIN IMMEDIATE` 事务、回查剩余=0 才 ok、返回 before/after、并发新单 ok=False；UI 只发 all_pending 且仅 ok 报完成；审计记 all/before/after；`test_webapp` 23/23；OI-007 done

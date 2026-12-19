@@ -129,7 +129,7 @@ index 版本。**数字来自原文或确定性计算；LLM 不算数、不预�
   早先"只有 qwen3:8b、12GB 不够"是因为只查了 Ollama；实际 CPU/GPU 分层部署可用，**不再需要云额度**。
   Qwen4 结果默认开思考；抽取/简报用 `reasoning_effort=off`。
 
-**已落地 MVP（D-130；先影子，后进邮件）**：
+**已落地 MVP（D-130；D-140 向市场调查员扩展；先影子，后进邮件）**：
 1. 证据源：东方财富公告索引（akshare `stock_notice_report`，**标题/类型级**）；覆盖目标池
    （持仓+候选 Top50+观察池，实测 125 只）；不接媒体/研报/社媒；不做向量库。CNINFO/交易所
    原文与全文是下一步，当前不得宣称读过公告全文。
@@ -140,13 +140,15 @@ index 版本。**数字来自原文或确定性计算；LLM 不算数、不预�
 4. 金标集 100→300 条（10+ 事件类型；数字/引用/PIT/注入/修订/仅日期/盘后）；本地 Qwen4 基线 vs
    关键词基线 vs 本地 Qwen4；门槛：引用可解析 100%、支持精确率≥95%、unsupported claim≤2%、
    数字≥98%、PIT 泄漏 0、注入测试 0 次执行外部指令；达标才扩源。
-5. 权限 L0：MCP 只读 8 工具（status/portfolio/candidates/strategy_outlook/report/
-   search_announcements/brief/market_regime）；Hermes 技能 `quantdex-research` 强制只读/引用/
-   不构成建议。**已建独立只读 profile `quantdex`**：关闭 web/browser/terminal/file/
-   code_execution/vision/image_gen/tts/memory/session_search/delegation/cronjob/
-   computer_use/connections/mobile_device，只留 MCP + skills/todo/clarify；wrapper
-   `C:\Users\Administrator\.local\bin\quantdex.bat`（未进 PATH）。默认 profile 仍 full
-   toolset——财务研究请用 quantdex profile；不给 `.env`/账本/SMTP/券商，无交易权限。
+5. 权限 L0（D-140 更新）：MCP 只读 16 工具——8 个影子盘/证据 + 8 个市场调查
+   （quote/intraday/daily/dossier/news/notices/financials/market_overview）；SOUL 重写为独立
+   A 股市场调查员（证据分层/反方/利好验证/条件化去留），技能 `market-investigator` 负责
+   市场调查，`quantdex-research` 仅是数据查询手册。**独立只读 profile `quantdex`**：启用
+   web/memory/session_search（只取公开信息/写研究记忆）；关闭 browser/terminal/file/
+   code_execution/vision/image_gen/tts/delegation/cronjob/computer_use/connections/
+   mobile_device；wrapper `C:\Users\Administrator\.local\bin\quantdex.bat`（未进 PATH）。
+   默认 profile 仍 full toolset——财务研究请用 quantdex profile；不给 `.env`/账本/SMTP/券商，
+   无交易权限。
 
 **P0 信息研究（先于管线）**：选 1-2 个事件类型（回购/业绩预告等）、1 个持有期（20 日）、
 1 个方向假设、1 个基准；确定性事件研究（CAR/t/聚类/成本/FDR/DSR）；LLM 只做抽取并与关键词

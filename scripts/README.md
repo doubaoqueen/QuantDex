@@ -31,7 +31,8 @@
 | 71 | `71_evidence_ingest.py` | **公告证据入库（D-130）**：东方财富公告索引（标题级）→ 目标池过滤 → SQLite 证据库（PIT `available_at`） | ✅ |
 | 72 | `72_evidence_brief.py` | **影子信息简报（D-130）**：证据排序 + `[E#]` 引用 + Qwen4 叙述/校验/回退；写 `data/store/briefs/`，**不进邮件** | ✅ 影子 |
 | 73 | `73_evidence_daily.py` | **收盘后影子流程（D-130）**：最近已收盘交易日 → 公告入库 → 简报；写 `evidence_run.log`；不挂 19:00 链、不发邮件 | ✅ 影子 |
-| 75 | `75_quantdex_mcp.py` | **QuantDex 只读 MCP server（D-130）**：8 个只读工具接入 Hermes；无写/交易/邮件权限 | ✅ |
+| 75 | `75_quantdex_mcp.py` | **只读 MCP server（D-130/D-140）**：8 个影子盘+证据工具 + 8 个市场调查工具（quote/intraday/daily/dossier/news/notices/financials/overview）接入 Hermes；无写/交易/邮件权限 | ✅ |
+| 76 | `76_market_research.py` | **市场调查 CLI（D-140）**：腾讯报价/分时/前复权日线 + 东财公告/资讯/财务/资金流；只读 JSON，供人工核对/cron 预取 | ✅ |
 | 78 | `78_rehearse_rebalance.py` | **调仓审批链演练（D-136）**：历史 11-30 真实数据 + scratch 账本，验证调仓日/审批/不否决成交/全部否决不成交；不碰真实账本 | ✅ |
 | d | `demo_analysis.py` | 单标的演示：质检 → 概览 → 分年度 → 双均线回测 → 出图 | ✅ |
 

@@ -3444,3 +3444,44 @@ R3-41（下一交易日不确定时不落单）。22 筛选已按新窗口重跑
   新旧对照 `div_new_metrics_D139.json`；未改实盘账本/日报。
   全库回归（含 `25` 在周六维护链实际运行）**195 过 / 1 失败**（唯一失败仍是既有 D-120
   Sortino WIP）；`test_factor_snapshot` 5/5；`25` 在维护链中 exit 0（新断裂 0 + 已知例外 1）。
+
+### D-140 Hermes 市场调查员化：SOUL 重写 + 市场调查工具箱（2026-12-19）
+
+- 问题（用户指出）：`profiles/quantdex/SOUL.md` 只是 Hermes 默认的"直截了当"语气，
+  没写市场调查员身份；profile 只有 8 个 QuantDex 影子盘只读工具，web/memory/session_search
+  全关，导致任何问题都绕回 QuantDex——成了"寄生在 QuantDex 的模型"，不是有能力的助理。
+- 改造（本机 profile 已生效 + 仓库 `integrations/hermes/` 可复现）：
+  1. **SOUL 重写**（`integrations/hermes/SOUL.md` + profile）：身份 = 独立 A 股市场调查员；
+     QuantDex 只是工具箱之一；保留"结论先行/不废话"，但要求：事实/推断/传闻分层、来源等级、
+     引用时间与 URL、反方证据、量化与赔率、情景/触发/失效、信息缺口、跟踪与更新；
+     对"利好"必须回答来源/增量/利润量级/条件时间/是否 price in/反方；用户要"去留"时给
+     HOLD/SELL/WAIT + 置信度 + 条件（不保证、不代替下单）。
+  2. **技能**（profile + 仓库）：新增 `market-investigator`（个股去留、利好验证、异动归因、
+     行业/主题、市场概览、模板与禁令）；`quantdex-research` 改成"影子盘数据查询手册"，
+     明确 QuantDex 不是身份/唯一来源，删除"绝不写买卖结论"与市场调查的冲突（影子盘数据
+     仍只描述事实）。
+  3. **市场调查 MCP 工具**（新增 `src/research/market.py`、`scripts/76_market_research.py`，
+     接入 `scripts/75_quantdex_mcp.py`；8→16 工具）：
+     `quantdex_quote`（腾讯实时/最近收盘）、`quantdex_intraday`（分时聚合/VWAP/区间）、
+     `quantdex_daily`（前复权日线+MA/区间/量比/RSI/ATR/相对沪深300）、
+     `quantdex_stock_dossier`（一站式调查包）、`quantdex_stock_news`（东财资讯搜索）、
+     `quantdex_notices`（东财公告索引，标题级+URL）、`quantdex_financials`（财务摘要）、
+     `quantdex_market_overview`（主要指数+QuantDex 日级状态）。全部公开、只读、无账号。
+  4. **profile 工具**：启用 `web`（web_search/web_fetch）、`memory`、`session_search`；
+     保持 terminal/file/browser/code_execution/computer_use/cronjob/delegation 关闭；
+     `profile.yaml` 改为 A-share market investigator；USER/MEMORY 同步（qwen4 是 llama.cpp
+     不是 Ollama、32GB 机器谨慎启动、最新提交/测试基线、D-140 角色）。
+- 实测（2026-12-19 18:4x，周六取 12-18 数据）：
+  - `quantdex.bat mcp test quantdex`：Connected，**16 tools**；
+  - 601825：quote 9.89 (+0.92%)，quote_time 2026-12-18 16:14:47；intraday 267 分钟→5 分钟桶，
+    VWAP 9.8365；daily 320 根前复权，MA20 9.6885 / MA60 9.1762、RSI14 63.07、相对沪深300；
+    notices 近 30 天 5 条（含 12-16 职工董事、12-02 股东会等）；news/财务摘要正常；
+    company/fundflow 的东财接口本轮偶发 `RemoteDisconnected`，工具按设计返回 error 不编数据；
+  - `test_market_research` 4/4、`test_evidence_mcp` 6/6 通过；ruff 通过。
+- 边界：行情可能延时（先看 quote_time/data_date）；公告为标题级、资讯为摘要级，重大事项需
+  原文核实；东财部分接口偶发限流；无券商/下单权限；技术指标是机械描述不是信号；单个股
+  一天不能证明 alpha。**qwen4 对话实测待 19:00 日更链结束**（机器仅 32GB，18:45 剩 ~9GB，
+  qwen4 启动会抢内存）；12-21 一手实盘观察仍需用户给代码/成本/规则后再建 Hermes cron。
+- 验证：MCP 连接 16 tools；CLI `76_market_research.py quote/intraday/daily/...` 可用；
+  SOUL/2 技能已写入 profile（备份 `backups/soul-20261219_184112/`）；web/memory/session_search
+  enabled；仓库 `integrations/hermes/` 为 canonical 模板。

@@ -1,7 +1,9 @@
 """QuantDex 只读 MCP server（D-130）。
 
-给 Hermes Agent 等 MCP 客户端提供"窄菜单"只读工具：账户/策略/候选/日报/公告证据/
-信息简报/市场状态。**没有任何写工具**：不能挂单、不能改账本、不能发邮件、不能改配置。
+给 Hermes Agent 等 MCP 客户端提供"窄菜单"只读工具：
+  A. QuantDex 影子盘：账户/策略/候选/日报/公告证据/信息简报/市场状态；
+  B. 市场调查（D-140）：实时报价/分时/日线技术/调查包/公告/资讯/财务/指数概览。
+**没有任何写工具**：不能挂单、不能改账本、不能发邮件、不能改配置。
 
 协议：MCP stdio（换行分隔 JSON-RPC 2.0）。stdout 只输出协议消息；日志/异常走 stderr。
 启动：
@@ -249,6 +251,64 @@ def _tool_regime(args: dict) -> str:
     return json.dumps(_clean(w.regime()), ensure_ascii=False, indent=2)
 
 
+def _mkt():
+    from src.research import market
+    return market
+
+
+def _tool_quote(args: dict) -> str:
+    syms = args.get("symbols") or args.get("symbol") or ""
+    return json.dumps(_clean(_mkt().quote(syms)), ensure_ascii=False, indent=2)
+
+
+def _tool_intraday(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    bucket = int(args.get("bucket_minutes") or 5)
+    tail = int(args.get("tail") or 24)
+    return json.dumps(_clean(_mkt().intraday(sym, bucket=bucket, tail=tail)),
+                      ensure_ascii=False, indent=2)
+
+
+def _tool_daily(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    return json.dumps(_clean(_mkt().daily(sym, days=int(args.get("days") or 320))),
+                      ensure_ascii=False, indent=2)
+
+
+def _tool_dossier(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    return json.dumps(_clean(_mkt().stock_dossier(
+        sym, news_limit=int(args.get("news_limit") or 8),
+        notice_limit=int(args.get("notice_limit") or 10),
+        fundflow=bool(args.get("fundflow", True)))), ensure_ascii=False, indent=2)
+
+
+def _tool_stock_news(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    return json.dumps(_clean(_mkt().news(sym, limit=int(args.get("limit") or 10))),
+                      ensure_ascii=False, indent=2)
+
+
+def _tool_notices(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    return json.dumps(_clean(_mkt().notices(
+        sym, days=int(args.get("days") or 90), limit=int(args.get("limit") or 20))),
+        ensure_ascii=False, indent=2)
+
+
+def _tool_financials(args: dict) -> str:
+    sym = str(args.get("symbol") or "")
+    return json.dumps(_clean(_mkt().financials(sym, periods=int(args.get("periods") or 4))),
+                      ensure_ascii=False, indent=2)
+
+
+def _tool_overview(args: dict) -> str:
+    return json.dumps(_clean(_mkt().market_overview()), ensure_ascii=False, indent=2)
+
+
+_SYMBOL = {"type": "string", "description": "6 位 A 股代码，如 601825"}
+
+
 TOOLS: list[dict] = [
     {
         "name": "quantdex_status",
@@ -331,6 +391,108 @@ TOOLS: list[dict] = [
                        "仅描述，不预测、不构成择时建议。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "quantdex_quote",
+        "description": "市场调查（公开数据）：腾讯实时/最近收盘报价，可多个代码。"
+                       "含价格/涨跌/开高低/量额/换手/PE/PB/市值/涨跌停价/量比/买卖一/行情时间。"
+                       "盘前/周末是最近收盘；先看 quote_time/data_date。不构成投资建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbols": {
+                "description": "一个 6 位代码、逗号分隔或多个代码组成的数组",
+                "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
+                "symbol": {"type": "string", "description": "单代码别名（可选）"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_intraday",
+        "description": "市场调查：腾讯当日分时聚合（OHLCV 桶/VWAP/日内高低/区间位置）。"
+                       "盘前或周末返回最近交易日，带 data_date；可发现放量/跳水/拉升/承接。"
+                       "不构成投资建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "bucket_minutes": {"type": "integer", "minimum": 1, "maximum": 30,
+                                              "default": 5},
+                           "tail": {"type": "integer", "minimum": 1, "maximum": 240,
+                                    "default": 24}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_daily",
+        "description": "市场调查：腾讯前复权日线 + 机械技术面（MA5/10/20/60/120、20/60/250日区间、"
+                       "回撤、量比、RSI14、ATR14、相对沪深300超额）。技术指标不是买卖信号。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "days": {"type": "integer", "minimum": 60, "maximum": 600,
+                                    "default": 320}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_stock_dossier",
+        "description": "市场调查：个股一站式调查包——报价、分时、日线技术、近期公告（标题级）、"
+                       "资讯搜索、财务摘要、资金流、公司信息；各块独立失败不拖垮。"
+                       "较慢（约5-15秒），适合开盘前/事件后/关键节点；盘中快查用 quote/intraday。"
+                       "不构成投资建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "news_limit": {"type": "integer", "minimum": 1, "maximum": 20,
+                                          "default": 8},
+                           "notice_limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                                            "default": 10},
+                           "fundflow": {"type": "boolean", "default": True}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_stock_news",
+        "description": "市场调查：东方财富个股资讯搜索（标题+摘要+来源+时间+URL）。"
+                       "是搜索摘要，可能重复/过时，不是公告原文；重要结论需回原文核实。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 30,
+                                     "default": 10}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_notices",
+        "description": "市场调查：个股公告索引（东方财富，标题/类型/日期/URL，含近90天）。"
+                       "标题级证据，非巨潮原文；重大事项必须点开 URL/交易所原文核实。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "days": {"type": "integer", "minimum": 1, "maximum": 365,
+                                    "default": 90},
+                           "limit": {"type": "integer", "minimum": 1, "maximum": 50,
+                                     "default": 20}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_financials",
+        "description": "市场调查：东财财务摘要关键指标（营收/归母净利/扣非/经营现金流/EPS/"
+                       "ROE/毛利率/负债率/同比增速等）最近 N 个报告期。报告期口径以原始为准。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": _SYMBOL,
+                           "periods": {"type": "integer", "minimum": 1, "maximum": 8,
+                                       "default": 4}},
+            "required": ["symbol"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "quantdex_market_overview",
+        "description": "市场调查：主要 A 股指数快照（上证/深成/创业板/沪深300/中证500/1000/科创50）"
+                       "+ QuantDex 日级市场状态（均线/回撤/宽度）。只描述，不预测；无宽度时不编造。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 _HANDLERS = {
@@ -342,6 +504,14 @@ _HANDLERS = {
     "quantdex_search_announcements": _tool_search,
     "quantdex_brief": _tool_brief,
     "quantdex_market_regime": _tool_regime,
+    "quantdex_quote": _tool_quote,
+    "quantdex_intraday": _tool_intraday,
+    "quantdex_daily": _tool_daily,
+    "quantdex_stock_dossier": _tool_dossier,
+    "quantdex_stock_news": _tool_stock_news,
+    "quantdex_notices": _tool_notices,
+    "quantdex_financials": _tool_financials,
+    "quantdex_market_overview": _tool_overview,
 }
 
 
@@ -374,8 +544,10 @@ def handle_request(req: dict) -> dict | None:
             "protocolVersion": pv,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "quantdex", "version": "0.1.0"},
-            "instructions": "QuantDex 只读研究工具。所有账户数据为影子盘/研究数据；"
-                            "不构成投资建议；无写/交易/邮件权限。引用公告请给 id+url。",
+            "instructions": "只读研究工具箱：QuantDex 影子盘账户/策略/报告，以及公开市场"
+                            "调查（报价/分时/日线/公告/资讯/财务/指数）。账户是影子盘研究数据；"
+                            "无写/交易/邮件权限；不构成投资建议。公告/资讯是标题/摘要级，"
+                            "引用请给 URL；先看数据时间，勿把缺失当事实。",
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
