@@ -101,6 +101,14 @@
       "owner": "lead",
       "due": "2027-01-31",
       "status": "open"
+    },
+    {
+      "id": "OI-013",
+      "title": "64 日更 qfq 护栏 80 只断点/baostock 限流挂起（D-141 遗留）",
+      "detail": "12-19 19:23 64 --daily 后 qfq 护栏报 80 只断点、10 只重抓失败、19:37 后无日志挂起；19:46 停任务，02b --minute-only/STAGE4 未跑。需分批重抓+核对 25+补跑+给护栏加超时/限速。",
+      "owner": "lead",
+      "due": "2026-12-20",
+      "status": "open"
     }
   ]
 }

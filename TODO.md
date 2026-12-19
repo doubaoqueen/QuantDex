@@ -23,6 +23,8 @@
 - [ ] **div 去留裁决（OI-003）**：数据门槛已过、同池对照为正，但缺 DSR/PBO/预注册 dividend 网格/容量；12-29 前完成独立预注册比较；不据此宣布 alpha；当前保留为条件卫星
 - [x] **Hermes 市场调查员化（D-140）**：SOUL 重写（独立 A 股市场调查员，非 QuantDex 寄生接口）；新增 market-investigator 技能；quantdex-research 改为数据查询手册；8 个市场调查只读 MCP（quote/intraday/daily/dossier/news/notices/financials/overview）→ 16 工具；启用 web/memory/session_search；实测 601825 行情/分时/日线/公告/财务；测试 4/4 + 6/6
 - [ ] **12-21 一手股票观察**：等用户给代码/成本/规则；建 Hermes cron `*/10` 盘中 + 14:45 可执行决策 + 15:05 复盘；qwen4 启动/对话实测待 19:00 日更后
+- [x] **D-141 诊断 Hermes 市场评价事故**：gateway 旧 8 工具 + tool_search 隐藏新工具 + 提示词自带免责声明 + 旧会话历史 + 记忆超限 + reasoning medium 400；重启 gateway、tool_search off、删除免责模板、瘦身记忆、reasoning high；新会话实测 49.3s/2 calls/14K tokens，正确用 overview/regime、识别周六、无套话
+- [ ] **OI-013 D-139 护栏遗留**：19:00 64 日更 qfq 护栏 80 只断点、10 只重抓失败后挂起；已停任务（02b minute/STAGE4 未跑）；需批次重抓剩余断点、核对 25、补跑、加超时/限速/分批
 - [x] **Decision Brief v2（D-133）**：顶部动作/截止/默认/下一动作 + 同池 EW/沪深300全收益近似 + 仓位/现金/回撤/日1σ + 出池持仓（688009 待清理）；合并邮件顶部"今日动作"；新增 `test_decision_brief` 5/5；明细保留在下方
 - [x] **Decision Brief 收尾（D-134）**：主题动作标签（【调仓日】[需审批]/[无需操作]、[无需操作]、⚠️[自检异常]/[审计异常]/[账本缺口]）；`config/open_items.json` open-loop 未结事项进日报/邮件；系统状态加持仓预警/拒单；自检失败动作=先核对账本；D-127 主题断言更新
 - [x] **审批反转修复（D-135）**：`cancel_orders_bulk(all_pending=True)` 服务端重查全部 pending、`BEGIN IMMEDIATE` 事务、回查剩余=0 才 ok、返回 before/after、并发新单 ok=False；UI 只发 all_pending 且仅 ok 报完成；审计记 all/before/after；`test_webapp` 23/23；OI-007 done

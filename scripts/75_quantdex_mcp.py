@@ -175,7 +175,7 @@ def _tool_portfolio(args: dict) -> str:
     orders = w.orders(acc)
     out = {"account": acc, "overview": ov,
            "positions": pos, "orders": orders,
-           "disclaimer": "影子盘数据，仅研究/审计用途，不构成投资建议。"}
+           "disclaimer": "影子盘数据，仅研究/审计用途。"}
     return json.dumps(_clean(out), ensure_ascii=False, indent=2)
 
 
@@ -232,7 +232,7 @@ def _tool_search(args: dict) -> str:
         as_of=args.get("as_of"), limit=int(args.get("limit") or 20))
     out = {"count": len(docs), "documents": docs,
            "evidence_level": "标题级公告证据（来源：东方财富公告索引；未抓取全文）",
-           "note": "引用请用 id + url；不构成投资建议；PIT 以 available_at 为准。"}
+           "note": "引用请用 id + url；PIT 以 available_at 为准。"}
     return json.dumps(_clean(out), ensure_ascii=False, indent=2)
 
 
@@ -361,7 +361,7 @@ TOOLS: list[dict] = [
         "name": "quantdex_search_announcements",
         "description": "只读检索本地公告证据（标题级；来源东方财富公告索引）。支持关键词、"
                        "代码、日期范围、PIT as_of。返回 id/title/url 等；引用请给 id+url。"
-                       "没有全文，不得把标题当全文结论；不构成投资建议。",
+                       "没有全文，不得把标题当全文结论。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -378,7 +378,7 @@ TOOLS: list[dict] = [
     {
         "name": "quantdex_brief",
         "description": "读取最近/指定日期的 QuantDex 信息简报（影子草稿；需要先由 CLI 生成）。"
-                       "简报含 [E#] 引用与覆盖缺口说明；不构成投资建议，未进邮件/信号。",
+                       "简报含 [E#] 引用与覆盖缺口说明；未进邮件/信号。",
         "inputSchema": {
             "type": "object",
             "properties": {"date": {"type": "string", "description": "YYYY-MM-DD；缺省最新"}},
@@ -395,7 +395,7 @@ TOOLS: list[dict] = [
         "name": "quantdex_quote",
         "description": "市场调查（公开数据）：腾讯实时/最近收盘报价，可多个代码。"
                        "含价格/涨跌/开高低/量额/换手/PE/PB/市值/涨跌停价/量比/买卖一/行情时间。"
-                       "盘前/周末是最近收盘；先看 quote_time/data_date。不构成投资建议。",
+                       "盘前/周末是最近收盘；先看 quote_time/data_date，不要把最近收盘写成今日。",
         "inputSchema": {
             "type": "object",
             "properties": {"symbols": {
@@ -408,8 +408,7 @@ TOOLS: list[dict] = [
     {
         "name": "quantdex_intraday",
         "description": "市场调查：腾讯当日分时聚合（OHLCV 桶/VWAP/日内高低/区间位置）。"
-                       "盘前或周末返回最近交易日，带 data_date；可发现放量/跳水/拉升/承接。"
-                       "不构成投资建议。",
+                       "盘前或周末返回最近交易日，带 data_date；可发现放量/跳水/拉升/承接。",
         "inputSchema": {
             "type": "object",
             "properties": {"symbol": _SYMBOL,
@@ -436,8 +435,7 @@ TOOLS: list[dict] = [
         "name": "quantdex_stock_dossier",
         "description": "市场调查：个股一站式调查包——报价、分时、日线技术、近期公告（标题级）、"
                        "资讯搜索、财务摘要、资金流、公司信息；各块独立失败不拖垮。"
-                       "较慢（约5-15秒），适合开盘前/事件后/关键节点；盘中快查用 quote/intraday。"
-                       "不构成投资建议。",
+                       "较慢（约5-15秒），适合开盘前/事件后/关键节点；盘中快查用 quote/intraday。",
         "inputSchema": {
             "type": "object",
             "properties": {"symbol": _SYMBOL,
@@ -546,7 +544,7 @@ def handle_request(req: dict) -> dict | None:
             "serverInfo": {"name": "quantdex", "version": "0.1.0"},
             "instructions": "只读研究工具箱：QuantDex 影子盘账户/策略/报告，以及公开市场"
                             "调查（报价/分时/日线/公告/资讯/财务/指数）。账户是影子盘研究数据；"
-                            "无写/交易/邮件权限；不构成投资建议。公告/资讯是标题/摘要级，"
+                            "无写/交易/邮件权限；只读研究。公告/资讯是标题/摘要级，"
                             "引用请给 URL；先看数据时间，勿把缺失当事实。",
         }}
     if method == "ping":

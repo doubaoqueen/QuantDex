@@ -3485,3 +3485,55 @@ R3-41（下一交易日不确定时不落单）。22 筛选已按新窗口重跑
 - 验证：MCP 连接 16 tools；CLI `76_market_research.py quote/intraday/daily/...` 可用；
   SOUL/2 技能已写入 profile（备份 `backups/soul-20261219_184112/`）；web/memory/session_search
   enabled；仓库 `integrations/hermes/` 为 canonical 模板。
+
+### D-141 复盘用户 19:09 的"市场评价"：不是单纯 qwen4，更是 Hermes 接线/提示问题（2026-12-19）
+
+- 用户反馈：问了一个小问题（"简单的对现在市场进行评价，可能会出现什么情形，应当做什么准备？"），
+  结果不是想要的效果，结尾又是"不构成投资建议"；不知道是 qwen4 还是 Hermes 的问题。
+- 查会话/日志（`profiles/quantdex/state.db` + `logs/agent.log`）还原：
+  - 19:09:51 收到，19:13:32 返回（**221.3s**，4 API calls，7 tool turns，历史 16 条）；
+    用了 `tool_describe`/`tool_search` → 找不到 `quantdex_market_overview` → 退回
+    `quantdex_brief`（12-16 旧简报）+ `quantdex_market_regime`（12-18）→ `web_search`（DDGS
+    30s 超时后走 keyless rescue）→ 把外网页面里的 **12-18 行情写成"今日（12-19）"**（12-19
+    是周六休市），还引用了无 URL 的"年初至今 -13.8%"；结尾"以上不构成投资建议"。
+  - 系统提示其实已是新 SOUL（hash 70ae... 含市场调查员/market-investigator）；但**工具 schema
+    hash 5f69... 仍是旧 8 个 MCP**：gateway 进程 64072 自 14:45 起持旧 MCP 子进程；新 16 工具
+    只在 `hermes mcp test` 的新进程里存在。**这是 Hermes 层（gateway 未重启）**。
+  - 同时 `tools.tool_search` 把 30 个工具压成 8 可见 + 22 延迟；qwen4 不会可靠搜索延迟工具
+    （`tool_describe` 直接返回 not_found）。**也是 Hermes 配置层**。
+  - 免责声明：D-140 的 SOUL/技能/工具描述里多次写了"不构成投资建议"（我们自己的提示词），
+    qwen4 照抄；旧会话历史 16 条里也有旧回答的免责声明。**主要是提示词+历史锚定，外加
+    qwen4 的套话习惯**。
+  - 其他：MEMORY.md 3799/2200、USER.md 1556/1375 超限警告；默认 reasoning_effort=medium 与
+    qwen4 模板不兼容（只支持 low/high/xhigh）→ 先 400 再回退重试；19:00 日更链与 qwen4
+    并发（64 号 19:23–19:4x 在重抓 80 只 qfq），机器 32GB 只剩 ~2GB → 推理慢的叠加因素。
+- 修复（本机 profile 已生效 + 仓库模板同步）：
+  1. **`hermes gateway restart`**（19:35，PID 50048→67232）；新 MCP 子进程（19:37:37/38）加载
+     16 工具；**注意：只 `hermes mcp test` 不够**。
+  2. `tools.tool_search.enabled: "off"`：取消渐进披露，16 MCP + web/memory/session 等全部 eager；
+     新会话 prompt/tool schema 重建（实测不再有 tool_search/tool_describe 调用）。
+  3. **删除免责声明模板**：SOUL/2 技能/75 工具描述/`market.py` notes 里的"不构成投资建议"
+     全部去掉；SOUL/技能明确"不要用'不构成投资建议''仅供参考'收尾，用户明确不喜欢"；
+     风险用置信度/反方/失效条件表达。保留只读、不保证、不下单边界。
+  4. 时间纪律：SOUL/技能加"周末、盘前没有'今日收盘'；写最近收盘（12-18）并标 quote_time；
+     外围页面给 URL 并标未核实；优先 MCP，web_search 失败不拿不明页面凑数"。
+  5. 记忆瘦身：MEMORY 1850/2200、USER 759/1375；同步去掉了过时的 Ollama/3080/未提交记忆。
+  6. `agent.reasoning_effort: high`（qwen4 支持；避免 medium 的 400 重试）。
+- 修复后实测（新会话，非旧会话历史；19:42）：
+  - 问题："现在市场怎么样？简单评价一下，可能出现什么情形、该准备什么。尽量简短。"
+  - **49.3s、2 API calls、输入 14,190 tokens**（旧：221s/4 calls/41,543 tokens）；
+    直接调用 `quantdex_market_overview` + `quantdex_market_regime`，没有 web_search；
+  - 正确写"今天周六无交易，以下是最近收盘（12-18）"；用了上证/科创50/创业板/中证1000 等
+    真实指数涨跌与市场宽度 24%；给了基准/上行/下行三情景与两个跟踪信号；
+  - **结尾不再有"不构成投资建议"**，以"数据口径"收尾；626 字、直接。
+- 结论：**这次主要不是 qwen4 的锅，是 Hermes 层三处问题**——gateway 仍挂旧 MCP 工具、
+  tool_search 把新工具藏起来、我们的 SOUL/技能/工具描述自己教它说免责声明；qwen4 的问题
+  是"没核对日期就引用外网页面/无 URL 数字、套话惯性、长思考慢"，已用时间纪律+工具优先
+  +删套话+reasoning high 缓解。**旧会话仍带旧历史（含免责声明），请新开对话再问**；
+  同一问题在新会话已得到预期效果。
+- 遗留：19:00 日更链在 19:07–19:12 已重生成 12-18 日报（新格式；邮件因已推送跳过），
+  19:23 起 64 号主板日更末尾 qfq 护栏发现 **80 只断点**，baostock 限流、10 只重抓失败后
+  进程在 19:37 后无日志挂起；我于 19:46 停掉 `QuantDex Daily`/64 进程（任务回到 Ready，
+  02b --minute-only 与 STAGE4 未跑）。**这是 D-139 新护栏带来的待处理事故**，已登记
+  OI-013：需批次重抓剩余断点、核对 25、补跑 minute/STAGE4，并给护栏加超时/限速/分批；
+  用户 Hermes 问题本身不涉及改 QuantDex 交易逻辑。本次留痕以免忘。

@@ -56,6 +56,20 @@ $q = "$env:USERPROFILE\.local\bin\quantdex.bat"
 是市场调查工作流，`quantdex-research` 只负责正确读影子盘数据。默认只读 profile 不启 terminal/file/
 browser/code_execution；web_search/web_fetch 只取公开信息；memory 只写 profile 的研究记忆。
 
+**qwen4 必配（D-141，已写入 profile config）**：
+```yaml
+tools:
+  tool_search:
+    enabled: "off"       # 16 个 MCP 工具全部 eager；qwen4 不会可靠使用 tool_search 发现被延迟工具
+agent:
+  reasoning_effort: high  # qwen4 模板只支持 low/high/xhigh；默认 medium 会 400 重试
+```
+否则会出现：新 MCP 工具被藏进 tool_search、qwen4 找不到 `quantdex_market_overview`，
+退回去查旧 `quantdex_brief` + 超时的 DDGS web_search，并误把周五当"今日"。
+改动 MCP/SOUL/技能后**必须 `hermes gateway restart`**（只 `hermes mcp test` 起来的是新进程，
+运行中的 gateway 仍可能是旧 8 工具连接）；重启后确认 MCP 子进程 CreationDate 是新的。
+另：MEMORY.md 上限 2200 字符、USER.md 1375 字符（超限虽仍加载，但会警告并阻止 memory 追加）。
+
 用法：`& "$env:USERPROFILE\.local\bin\quantdex.bat" -z "查一下 601825 现在怎么看" --skills market-investigator`
 或影子盘问题 `--skills quantdex-research`。
 （wrapper 未加入 PATH，需全路径或自行加入）。

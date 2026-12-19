@@ -11,7 +11,7 @@
     python scripts/76_market_research.py dossier 601825
     python scripts/76_market_research.py overview
 
-输出 UTF-8 JSON（便于管道/留档）；不写入 QuantDex 账本，不下单，不构成投资建议。
+输出 UTF-8 JSON（便于管道/留档）；不写入 QuantDex 账本，不下单，只读研究。
 """
 from __future__ import annotations
 
