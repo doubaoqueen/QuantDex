@@ -34,7 +34,7 @@ mcp_servers:
       PYTHONIOENCODING: "utf-8"
 ```
 
-自检：`hermes mcp test quantdex`（应连接成功并发现 **16 个工具**：8 个影子盘 + 8 个市场调查）。
+自检：`hermes mcp test quantdex`（应连接成功并发现 **17 个工具**：8 个影子盘 + 8 个市场调查 + 1 个受限监控邮件 `quantdex_send_alert`）。
 
 ## 3. 只读 profile（A 股市场调查员）
 
@@ -58,6 +58,11 @@ browser/code_execution；web_search/web_fetch 只取公开信息；memory 只写
 **D-142 决断力**：SOUL/技能要求给**一个主建议**（持有/卖出/不动/等触发 + 置信度 + 改判条件），
 禁止"二选一都合理/看你心情/可以卖也可以留"；建议粒度匹配仓位（一手/301 元买着玩别套基金式
 减仓纪律；一手只能全留或全卖）；用户补充新约束后立即重算改口。
+
+**D-144 监控邮件**：`quantdex_send_alert(subject, body, condition, symbol)` 只能用
+`.env` 的 `REPORT_TO`、纯文本、无附件、无任意收件人；同 symbol+condition 30 分钟冷却，
+每日 12 封；状态写 `data/store/real_watch/alert_mail_state.json`。只用于盘中关键触发、
+14:50 最终决策、15:05 收盘复盘；普通轮次只进 Inbox，不逐条发邮件。
 
 **qwen4 必配（D-141，已写入 profile config）**：
 ```yaml

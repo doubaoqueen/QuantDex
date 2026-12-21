@@ -306,6 +306,17 @@ def _tool_overview(args: dict) -> str:
     return json.dumps(_clean(_mkt().market_overview()), ensure_ascii=False, indent=2)
 
 
+def _tool_send_alert(args: dict) -> str:
+    from src.research import alerts
+    out = alerts.send_alert(
+        subject=str(args.get("subject") or ""),
+        body=str(args.get("body") or ""),
+        condition=str(args.get("condition") or "manual"),
+        symbol=str(args.get("symbol") or ""),
+    )
+    return json.dumps(_clean(out), ensure_ascii=False, indent=2)
+
+
 _SYMBOL = {"type": "string", "description": "6 位 A 股代码，如 601825"}
 
 
@@ -491,6 +502,25 @@ TOOLS: list[dict] = [
                        "+ QuantDex 日级市场状态（均线/回撤/宽度）。只描述，不预测；无宽度时不编造。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "quantdex_send_alert",
+        "description": "发送监控汇报邮件：只发给 QuantDex .env 配置的 REPORT_TO（不能指定收件人），"
+                       "纯文本，无附件。用于盘中关键情况（跌破离场线/主建议改为卖出/重大新公告/"
+                       "急跌放量）或 14:50 最终决策、15:05 收盘复盘，不要每轮都发。"
+                       "同一 symbol+condition 30 分钟冷却，每日最多 12 封；返回 sent/skipped/reason。"
+                       "调用前先确认条件真的触发；不要把 Inbox 原文整段灌入邮件。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "description": "邮件主题（≤160字）"},
+                "body": {"type": "string", "description": "纯文本正文（≤8000字），含时间/主建议/依据/触发"},
+                "condition": {"type": "string", "description": "去重键，如 break_260 / sell_signal / major_news / final_1450 / close_1505"},
+                "symbol": {"type": "string", "description": "股票代码，如 601933"},
+            },
+            "required": ["subject", "body", "condition"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 _HANDLERS = {
@@ -510,6 +540,7 @@ _HANDLERS = {
     "quantdex_notices": _tool_notices,
     "quantdex_financials": _tool_financials,
     "quantdex_market_overview": _tool_overview,
+    "quantdex_send_alert": _tool_send_alert,
 }
 
 
@@ -544,7 +575,8 @@ def handle_request(req: dict) -> dict | None:
             "serverInfo": {"name": "quantdex", "version": "0.1.0"},
             "instructions": "只读研究工具箱：QuantDex 影子盘账户/策略/报告，以及公开市场"
                             "调查（报价/分时/日线/公告/资讯/财务/指数）。账户是影子盘研究数据；"
-                            "无写/交易/邮件权限；只读研究。公告/资讯是标题/摘要级，"
+                            "无写/交易权限；quantdex_send_alert 仅向配置的 REPORT_TO 发监控邮件"
+                            "（带冷却/上限），不能选收件人/加附件。公告/资讯是标题/摘要级，"
                             "引用请给 URL；先看数据时间，勿把缺失当事实。",
         }}
     if method == "ping":
