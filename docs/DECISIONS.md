@@ -3586,3 +3586,55 @@ R3-41（下一交易日不确定时不落单）。22 筛选已按新窗口重跑
   不给情景/备选"，可再收紧；当前是"明确主建议 + 条件式改判"，不是"绝对正确"。
 - 验证：新会话 smoke 3 calls/160s；无免责声明；无"都行"；财务/行情数字抽查仍准确；
   SOUL/技能已同步 profile；`USER.md` 1113/1375。
+### D-143 提示词评测门首跑 + D-142 决断力 A/B 复盘 + 技能按需加载缺陷（2026-12-20）
+
+- 目的：把"预注册 + 配对检验 + 闸门"第一次用到提示词/技能改动上（此前 D-141/D-142 都是看
+  一次对话就改）。预注册 `docs/experiments/LLM_SOUL_DECISIVENESS_PREREG_2026-12-20.md`
+  （规则 sha256 `ada3a52e…`、题库 `30fe0f48…`，题库/规则/判定线运行后未改）；结果文档
+  `docs/experiments/LLM_SOUL_DECISIVENESS_RESULT_2026-12-20.md`，原始产物
+  `data/store/experiments/llm_eval/d142_decisiveness_20261220/`。
+- 运行前发现（改变实验设计）：Hermes 技能是**按需加载**——系统提示词只放一行索引，正文要
+  模型主动调 `skill_view` 才读得到；线上 `quantdex` 7 个历史会话（state.db）系统提示词里
+  "Playbook" 出现 0 次；D-142 验收那次会话没调 `skill_view`；`--skills market-investigator`
+  加与不加 `prompt-size` 都是 34,445 B。且技能索引描述被截断：`market-investigator: A...`
+  （`A 股…` 只显示首词+…），`quantdex-research: QuantDex...` 同样。**含义**：D-140/141/142
+  写进 SKILL.md 的规则在真实上下文里没有被读到；D-142 实际生效的只有 SOUL 与 USER.md。
+- 实验设计：三组——A=pre（commit `7ac922f` 的 SOUL + 去 D-142 增量的 USER.md，759 字符与
+  D-142 记录吻合）；B=post（HEAD，即生产现状）；C=post_skill（B + 技能正文并入 SOUL，探索）。
+  题库 20 单轮（19 主判定，S01 为调参原题剔除）+ 4 两轮（第二轮补"只买了一手"）；同模型
+  （qwen4 35B-A3B，与生产启动参数相同）、同 16 MCP 工具、同一收盘数据（12-18，周日）；每次
+  运行前恢复 USER/MEMORY 快照；独立实验 profile，不碰线上。运行 76/76 全成功、组别提示词核验
+  0 次不符（02:58–06:21，约 3.4h）。实验 profile 已删、模型服务已停。
+- 结果（预注册主判定，规则口径）：
+  - 单轮 19 题：pre 13/19 → post 17/19；配对（仅 B 通过 6 / 仅 A 2）Δ=+4、单侧符号检验
+    p=0.1445 → **"方向一致、证据不足"（未达 H1 线：需 Δ≥4 且 p≤0.10）→ H1 不成立**。
+  - post → post_skill：17 → 17（Δ0，p=0.6875）无差异证据（探索性）。
+  - 未退步：日期纪律 19/19 三组全过；无免责声明 19/19 全过；两轮第二轮一手粒度 4/4；
+    成本：post 中位输出 4579 tok vs pre 3693（1.24× ≤1.3 上限），中位工具 6 vs 7。
+  - 两轮第二轮（规则）：post 4/4、pre 3/4（pre 的 M04 是规则漏判）。
+  - 人工复核（不设盲，同作者）：规则 12 条"不果断"经原文核对**全部**是明确主建议
+    （"留。""割。""拿着，现在不卖""一句话重申：卖掉""不建议…就卖"被词表误判冲突 等）→
+    人工口径三组均 19/19。结论：D-142 改动在单轮题上没有可测出的提升，规则口径的 +4 来自
+    措辞差异；不因该实验回滚 D-142（无退步、成本在限内），但不再把"D-142 提升了决断力"当作
+    已验证结论。
+  - skill_view 调用：pre 7 / post 9 / post_skill 4 次；分层（规则）：pre 4/7 vs 9/12，
+    post 8/9 vs 9/10，C 4/4 vs 13/15。
+  - 数字筛查 33 条待裁定（多为用户给的成本价/模型自设触发价，未发现事实错误；筛查源不含
+    用户 prompt，列待改）。
+- 决定/修复：
+  1. **技能描述截断修复**：`market-investigator` 描述 `A 股…` → `A股…`；`quantdex-research`
+     描述改 `量化影子盘只读数据查询（QuantDex）：…`；仓库 `integrations/hermes/` 与线上
+     `quantdex` profile 同步。`prompt-size` 索引行 29→189 B / 29→171 B；真实会话实测索引行
+     显示完整描述。SOUL/USER/MEMORY/MCP/工具权限未动。这是本次最大实际收获——此前写进
+     技能的规则是空转的。
+  2. 评测门落地：`src/llm/eval_rules.py`（规则）、`src/llm/eval_runner.py`（运行/读回/统计）、
+     `scripts/79_llm_eval.py`（prepare/run/score/smoke）、题库
+     `src/llm/cases/decisiveness_d142.json`；测试 `test_llm_eval_rules` 11 +
+     `test_llm_eval_runner` 4，原 LLM 10 项仍过；ruff clean。
+  3. 下次改 SOUL/技能前先跑基线；技能改动把"实际是否加载"设为前置检查（读 state.db 核验）。
+- 遗留：规则词表漏判 12/76（规则 v2 候选：单字"留/割"、无标记建议句、"不建议…就卖"否定；
+  **改规则须另开编号并新旧并列**）；数字筛查需把用户 prompt 也纳入来源；人工复核不设盲、
+  每题每组只跑 1 次（采样噪声）；两条"二选一"是执行节奏措辞不是和稀泥。
+- 验证：76/76 全成功；清理前核对 live `quantdex` profile 的 SOUL/SKILL/USER/MEMORY 与快照
+  一致（未被动过），之后仅对技能描述做了上述修复；4 个临时 profile 已删，gateway 子进程仅剩
+  线上两个 MCP；模型服务已停。

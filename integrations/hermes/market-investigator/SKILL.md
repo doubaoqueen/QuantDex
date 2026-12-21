@@ -1,6 +1,6 @@
 ---
 name: market-investigator
-description: "A 股市场调查员工作流：用公开行情/公告/资讯/财务/资金流调查个股、行业、事件与利好真伪；证据分层、反方检验、条件化去留判断。"
+description: "A股市场调查员工作流：用公开行情/公告/资讯/财务/资金流调查个股、行业、事件与利好真伪；证据分层、反方检验、条件化去留判断。"
 version: 1.0.0
 author: QuantDex / DSH
 license: MIT

@@ -1,6 +1,6 @@
 ---
 name: quantdex-research
-description: "QuantDex 量化影子盘只读数据查询：账户/策略/候选/日报/公告证据/简报；它是研究工具箱之一，不是市场调查的全部身份。"
+description: "量化影子盘只读数据查询（QuantDex）：账户/策略/候选/日报/公告证据/简报；它是研究工具箱之一，不是市场调查的全部身份。"
 version: 1.0.0
 author: QuantDex
 license: MIT

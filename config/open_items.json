@@ -109,6 +109,14 @@
       "owner": "lead",
       "due": "2026-12-20",
       "status": "open"
+    },
+    {
+      "id": "OI-014",
+      "title": "12-21 601933 全天监控（Hermes cron，实盘一手 301 元）",
+      "detail": "09:00-14:50 每 10 分钟（30 次，14:50 最终可执行决策）+15:05 复盘；deliver inbox；continuity；job 7e905a4abea8 / 34b9b33b61bf；基线见 docs/experiments/REAL_WATCH_601933_2026-12-21.md；收盘后复盘。",
+      "owner": "lead",
+      "due": "2026-12-21",
+      "status": "open"
     }
   ]
 }
