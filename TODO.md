@@ -31,6 +31,7 @@
 - [x] **12-21 601933 全天监控已布**：qwen4 08:33 启动；Hermes cron `7e905a4abea8`（09:00–14:50 每10min，30次，continuity，inbox，skill market-investigator）与 `34b9b33b61bf`（15:05复盘，repeat 1）；自检 delivery=delivered；预注册 `docs/experiments/REAL_WATCH_601933_2026-12-21.md`
 - [ ] **12-21 盘中/收盘验证（OI-014）**：检查 09:00/09:20 首轮是否触发、Inbox 是否可见、数据日期是否正确；收盘后按预注册口径复盘；结束后清理 job/qwen4
 - [x] **D-144 监控邮件**：`quantdex_send_alert` 第17工具；固定 REPORT_TO、纯文本、无任意收件人/附件；同 condition 30分钟冷却/每日12封；08:50 自检邮件 sent=true（占1/12）；盘中触发/14:50最终/15:05复盘写进两个 cron prompt；test_alert_mail 3/3、market 4/4、evidence 6/6、ruff、MCP 17 tools；gateway 08:44 恢复
+- [ ] **D-145 12-21 监控静默事故（OI-014/OI-015）**：30 次执行但 29 次 [SILENT]、仅 09:00/15:05 进 Inbox；邮件仅 selftest；已补发 close 复盘邮件；V2 prompt 禁 [SILENT] + 80_watch_mail_bridge.py + 14:52/15:08 桥接方案；下一轮须 09:35/10:00/14:55/15:10 验证；待确认是否 12-22 重跑
 - [x] **Decision Brief v2（D-133）**：顶部动作/截止/默认/下一动作 + 同池 EW/沪深300全收益近似 + 仓位/现金/回撤/日1σ + 出池持仓（688009 待清理）；合并邮件顶部"今日动作"；新增 `test_decision_brief` 5/5；明细保留在下方
 - [x] **Decision Brief 收尾（D-134）**：主题动作标签（【调仓日】[需审批]/[无需操作]、[无需操作]、⚠️[自检异常]/[审计异常]/[账本缺口]）；`config/open_items.json` open-loop 未结事项进日报/邮件；系统状态加持仓预警/拒单；自检失败动作=先核对账本；D-127 主题断言更新
 - [x] **审批反转修复（D-135）**：`cancel_orders_bulk(all_pending=True)` 服务端重查全部 pending、`BEGIN IMMEDIATE` 事务、回查剩余=0 才 ok、返回 before/after、并发新单 ok=False；UI 只发 all_pending 且仅 ok 报完成；审计记 all/before/after；`test_webapp` 23/23；OI-007 done
